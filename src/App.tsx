@@ -18,12 +18,13 @@ import {
   FileSpreadsheet,
   Globe2,
   LayoutDashboard,
+  LogOut,
   Menu,
   MoreHorizontal,
   Package,
   Plus,
   Search,
-  Settings,
+  Settings as SettingsIcon,
   ShieldCheck,
   Truck,
   X,
@@ -41,11 +42,19 @@ import {
 } from 'recharts'
 
 import './App.css'
+import AuthGate from './auth/AuthGate'
+import { useRippleAuth } from './auth/AuthContext'
+import SupplyNetwork from './SupplyNetwork'
+import Disruptions from './Disruptions'
+import Simulations from './Simulations'
+import RecoveryPlans from './RecoveryPlans'
+import Settings from './Settings'
+import CreateWorkspace from './CreateWorkspace'
 
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard },
   { label: 'Supply Network', icon: Globe2 },
-  { label: 'Disruptions', icon: AlertTriangle, count: '4' },
+  { label: 'Disruptions', icon: AlertTriangle },
   { label: 'Simulations', icon: Activity },
   { label: 'Recovery Plans', icon: ShieldCheck },
   { label: 'Data Imports', icon: FileSpreadsheet },
@@ -117,13 +126,25 @@ const activities = [
   },
 ]
 
-function App() {
+function DashboardApp() {
+  const {
+    workspace,
+    workspaces,
+    user,
+    displayName,
+    role,
+    signOut,
+    selectWorkspace,
+  } = useRippleAuth()
+
   const [activePage, setActivePage] = useState('Overview')
   const [query, setQuery] = useState('')
   const [period, setPeriod] = useState('Last 30 days')
   const [showNotifications, setShowNotifications] = useState(false)
   const [mobileNav, setMobileNav] = useState(false)
   const [showProfile, setShowProfile] = useState(false)
+  const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false)
+  const [showCreateWorkspace, setShowCreateWorkspace] = useState(false)
 
   const filteredDisruptions = useMemo(
     () =>
@@ -137,12 +158,23 @@ function App() {
 
   const pageDescriptions: Record<string, string> = {
     Overview: 'Monitor your supply chain health and operational exposure.',
-    'Supply Network': 'Explore suppliers, facilities, routes, and dependencies.',
-    Disruptions: 'Identify, assess, and track supply chain disruptions.',
-    Simulations: 'Model potential scenarios before they impact operations.',
+    'Supply Network':
+      'Explore suppliers, facilities, routes, and dependencies.',
+    Disruptions:
+      'Identify, assess, and track supply chain disruptions.',
+    Simulations:
+      'Model potential scenarios before they impact operations.',
     'Recovery Plans':
       'Coordinate actions to restore operations and reduce risk.',
-    'Data Imports': 'Connect and manage the data powering your supply network.',
+    'Data Imports':
+      'Connect and manage the data powering your supply network.',
+    'Create Workspace':
+      'Create a separate workspace for another supply-chain operation.',
+
+    Settings:
+      'Manage your workspace preferences and information.',
+    'Help & Support':
+      'Find help and support for your RIPPLE workspace.',
   }
 
   return (
@@ -174,15 +206,195 @@ function App() {
           </button>
         </div>
 
-        <div className="workspace-switch">
-          <div className="workspace-avatar">N</div>
+        <div style={{ position: 'relative' }}>
+          <button
+            type="button"
+            className="workspace-switch"
+            onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
+            aria-expanded={showWorkspaceMenu}
+            aria-label="Open workspace menu"
+          >
+            <div className="workspace-avatar">
+              {workspace.name.slice(0, 1).toUpperCase()}
+            </div>
 
-          <div className="workspace-copy">
-            <strong>Northstar Industries</strong>
-            <span>Enterprise workspace</span>
-          </div>
+            <div className="workspace-copy">
+              <strong>{workspace.name}</strong>
+              <span>
+                {workspace.industry || 'Organization'} · {role}
+              </span>
+            </div>
 
-          <ChevronDown size={15} />
+            <ChevronDown size={15} />
+          </button>
+
+          {showWorkspaceMenu && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 'calc(100% + 8px)',
+                left: 0,
+                right: 0,
+                zIndex: 100,
+                padding: '14px',
+                background: 'var(--sidebar-bg, #ffffff)',
+                border: '1px solid var(--border, #e5e7eb)',
+                borderRadius: '12px',
+                boxShadow: '0 12px 30px rgba(0,0,0,0.14)',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  letterSpacing: '1px',
+                  opacity: 0.6,
+                }}
+              >
+                CURRENT WORKSPACE
+              </span>
+
+              <strong
+                style={{
+                  display: 'block',
+                  marginTop: '8px',
+                  fontSize: '14px',
+                }}
+              >
+                {workspace.name}
+              </strong>
+
+              <p style={{ fontSize: '12px', margin: '5px 0 12px', opacity: 0.7 }}>
+                {workspace.industry || 'Organization'} · {role}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWorkspaceMenu(false)
+                  setActivePage('Settings')
+                }}
+                style={{
+                  width: '100%',
+                  padding: '9px',
+                  border: '1px solid var(--border, #e5e7eb)',
+                  borderRadius: '8px',
+                  background: 'transparent',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  fontSize: '12px',
+                }}
+              >
+                Workspace settings
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWorkspaceMenu(false)
+                  setShowCreateWorkspace(true)
+                  setActivePage('Create Workspace')
+                }}
+                style={{
+                  width: '100%',
+                  padding: '9px',
+                  marginTop: '7px',
+                  border: 'none',
+                  borderRadius: '8px',
+                  background: 'rgba(57, 120, 237, 0.08)',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                <Plus size={14} style={{ verticalAlign: 'middle', marginRight: '7px' }} />
+                Create new workspace
+              </button>
+
+
+              <div
+                style={{
+                  borderTop: '1px solid var(--border, #e5e7eb)',
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    letterSpacing: '1px',
+                    opacity: 0.6,
+                  }}
+                >
+                  YOUR WORKSPACES
+                </span>
+
+                {workspaces.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={item.id === workspace.id}
+                    onClick={() => {
+                      selectWorkspace(item.id)
+                      setShowWorkspaceMenu(false)
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      width: '100%',
+                      padding: '10px',
+                      marginTop: '7px',
+                      border: item.id === workspace.id
+                        ? '1px solid rgba(57, 120, 237, 0.35)'
+                        : '1px solid transparent',
+                      borderRadius: '8px',
+                      background: item.id === workspace.id
+                        ? 'rgba(57, 120, 237, 0.08)'
+                        : 'transparent',
+                      cursor: item.id === workspace.id ? 'default' : 'pointer',
+                      textAlign: 'left',
+                      opacity: item.id === workspace.id ? 1 : 0.85,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '30px',
+                        height: '30px',
+                        flexShrink: 0,
+                        display: 'grid',
+                        placeItems: 'center',
+                        borderRadius: '8px',
+                        background: 'rgba(57, 120, 237, 0.12)',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                      }}
+                    >
+                      {item.name.slice(0, 1).toUpperCase()}
+                    </div>
+
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <strong style={{ display: 'block', fontSize: '12px' }}>
+                        {item.name}
+                      </strong>
+                      <span style={{ fontSize: '10px', opacity: 0.65 }}>
+                        {item.industry || 'Organization'}
+                      </span>
+                    </div>
+
+                    {item.id === workspace.id && (
+                      <span style={{ fontSize: '10px', fontWeight: 700 }}>
+                        CURRENT
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+            </div>
+          )}
         </div>
 
         <div className="nav-label">WORKSPACE</div>
@@ -194,9 +406,8 @@ function App() {
             return (
               <button
                 key={item.label}
-                className={`nav-item ${
-                  activePage === item.label ? 'active' : ''
-                }`}
+                className={`nav-item ${activePage === item.label ? 'active' : ''
+                  }`}
                 onClick={() => {
                   setActivePage(item.label)
                   setMobileNav(false)
@@ -204,10 +415,6 @@ function App() {
               >
                 <Icon size={18} />
                 <span>{item.label}</span>
-
-                {item.count && (
-                  <span className="nav-count">{item.count}</span>
-                )}
               </button>
             )
           })}
@@ -229,19 +436,39 @@ function App() {
           </div>
 
           <button
-            className="nav-item"
-            onClick={() => setActivePage('Settings')}
+            className={`nav-item ${activePage === 'Settings' ? 'active' : ''
+              }`}
+            onClick={() => {
+              setActivePage('Settings')
+              setMobileNav(false)
+            }}
           >
-            <Settings size={18} />
+            <SettingsIcon size={18} />
             <span>Settings</span>
           </button>
 
           <button
-            className="nav-item"
-            onClick={() => setActivePage('Help & Support')}
+            className={`nav-item ${activePage === 'Help & Support' ? 'active' : ''
+              }`}
+            onClick={() => {
+              setActivePage('Help & Support')
+              setMobileNav(false)
+            }}
           >
             <CircleHelp size={18} />
             <span>Help & support</span>
+          </button>
+
+          <button
+            type="button"
+            className="nav-item"
+            onClick={() => {
+              setShowProfile(false)
+              void signOut()
+            }}
+          >
+            <LogOut size={18} />
+            <span>Sign out</span>
           </button>
 
           <div
@@ -249,12 +476,21 @@ function App() {
             onClick={() => setShowProfile(!showProfile)}
             role="button"
             tabIndex={0}
+            aria-expanded={showProfile}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                setShowProfile(!showProfile)
+              }
+            }}
           >
-            <div className="user-avatar">SC</div>
+            <div className="user-avatar">
+              {displayName.slice(0, 2).toUpperCase()}
+            </div>
 
             <div className="user-copy">
-              <strong>Workspace Admin</strong>
-              <span>admin@northstar.io</span>
+              <strong>{displayName}</strong>
+              <span>{user.email}</span>
             </div>
 
             <MoreHorizontal size={18} />
@@ -262,8 +498,10 @@ function App() {
 
           {showProfile && (
             <div className="profile-popover">
-              <strong>Workspace Admin</strong>
-              <span>Profile settings coming next</span>
+              <strong>{displayName}</strong>
+              <span>
+                {workspace.name} · {role}
+              </span>
 
               <button
                 onClick={() => {
@@ -272,6 +510,16 @@ function App() {
                 }}
               >
                 Open settings
+              </button>
+
+              <button
+                onClick={() => {
+                  setShowProfile(false)
+                  void signOut()
+                }}
+              >
+                <LogOut size={15} />
+                Sign out
               </button>
             </div>
           )}
@@ -310,9 +558,7 @@ function App() {
             <div className="notification-wrap">
               <button
                 className="icon-button notification-button"
-                onClick={() =>
-                  setShowNotifications(!showNotifications)
-                }
+                onClick={() => setShowNotifications(!showNotifications)}
                 aria-label="Notifications"
               >
                 <Bell size={18} />
@@ -336,9 +582,7 @@ function App() {
                     Your latest simulation is complete.
                   </p>
 
-                  <button
-                    onClick={() => setShowNotifications(false)}
-                  >
+                  <button onClick={() => setShowNotifications(false)}>
                     Close notifications
                   </button>
                 </div>
@@ -365,7 +609,17 @@ function App() {
               </p>
             </div>
 
-            <div className="heading-actions">
+            <div
+              className="heading-actions"
+              style={
+                activePage === 'Supply Network' ||
+                  activePage === 'Recovery Plans' ||
+                  activePage === 'Settings' ||
+                  activePage === 'Create Workspace'
+                  ? { display: 'none' }
+                  : undefined
+              }
+            >
               <label className="period-select">
                 <Clock3 size={15} />
 
@@ -391,7 +645,24 @@ function App() {
             </div>
           </div>
 
-          {activePage === 'Overview' ? (
+          {showCreateWorkspace ? (
+            <CreateWorkspace
+              onClose={() => {
+                setShowCreateWorkspace(false)
+                setActivePage('Overview')
+              }}
+            />
+          ) : activePage === 'Settings' ? (
+            <Settings />
+          ) : activePage === 'Supply Network' ? (
+            <SupplyNetwork />
+          ) : activePage === 'Disruptions' ? (
+            <Disruptions />
+          ) : activePage === 'Simulations' ? (
+            <Simulations />
+          ) : activePage === 'Recovery Plans' ? (
+            <RecoveryPlans />
+          ) : activePage === 'Overview' ? (
             <>
               <div className="insight-banner">
                 <div className="insight-icon">
@@ -819,4 +1090,10 @@ function Metric({
   )
 }
 
-export default App
+export default function App() {
+  return (
+    <AuthGate>
+      <DashboardApp />
+    </AuthGate>
+  )
+}
