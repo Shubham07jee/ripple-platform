@@ -35,6 +35,22 @@ create table public.profiles (
   updated_at timestamptz not null default now()
 );
 
+-- Keep updated_at under database control.
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+create trigger profiles_set_updated_at
+before update on public.profiles
+for each row execute function public.set_updated_at();
+
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -355,6 +371,142 @@ create table public.audit_logs (
 );
 
 -- =========================================================
+-- AUTOMATIC AUDIT LOGGING
+-- =========================================================
+-- Records who performed an operation and which fields changed.
+-- It deliberately does not copy full row contents into the audit log.
+
+create or replace function public.write_audit_log()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+set row_security = off
+as $$
+declare
+  row_data jsonb;
+  target_organization_id uuid;
+  target_entity_id uuid;
+  changed_fields jsonb := '[]'::jsonb;
+begin
+  if tg_op = 'DELETE' then
+    row_data := to_jsonb(old);
+  else
+    row_data := to_jsonb(new);
+  end if;
+
+  if tg_table_name = 'organizations' then
+    target_organization_id := (row_data ->> 'id')::uuid;
+  else
+    target_organization_id := (row_data ->> 'organization_id')::uuid;
+  end if;
+
+  target_entity_id := (row_data ->> 'id')::uuid;
+
+  -- Cascading deletes during organization removal must not try to create
+  -- audit rows whose organization parent is being deleted.
+  if not exists (
+    select 1
+    from public.organizations o
+    where o.id = target_organization_id
+  ) then
+    if tg_op = 'DELETE' then
+      return old;
+    end if;
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    select coalesce(jsonb_agg(n.key order by n.key), '[]'::jsonb)
+    into changed_fields
+    from jsonb_each(to_jsonb(new)) as n(key, value)
+    join jsonb_each(to_jsonb(old)) as o(key, value) using (key)
+    where n.value is distinct from o.value;
+  elsif tg_op = 'INSERT' then
+    select coalesce(jsonb_agg(k order by k), '[]'::jsonb)
+    into changed_fields
+    from jsonb_object_keys(row_data) as keys(k);
+  else
+    select coalesce(jsonb_agg(k order by k), '[]'::jsonb)
+    into changed_fields
+    from jsonb_object_keys(row_data) as keys(k);
+  end if;
+
+  insert into public.audit_logs (
+    organization_id,
+    actor_user_id,
+    action,
+    entity_type,
+    entity_id,
+    metadata
+  )
+  values (
+    target_organization_id,
+    auth.uid(),
+    lower(tg_op) || '_' || tg_table_name,
+    tg_table_name,
+    target_entity_id,
+    jsonb_build_object(
+      'operation', tg_op,
+      'changed_fields', changed_fields
+    )
+  );
+
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+
+  return new;
+end;
+$$;
+
+-- Audit business-data changes. Organization deletion is intentionally
+-- omitted because its audit rows are removed by the organization cascade.
+create trigger audit_organizations_updates
+after update on public.organizations
+for each row execute function public.write_audit_log();
+
+create trigger audit_memberships_changes
+after insert or update or delete on public.memberships
+for each row execute function public.write_audit_log();
+
+create trigger audit_suppliers_changes
+after insert or update or delete on public.suppliers
+for each row execute function public.write_audit_log();
+
+create trigger audit_facilities_changes
+after insert or update or delete on public.facilities
+for each row execute function public.write_audit_log();
+
+create trigger audit_materials_changes
+after insert or update or delete on public.materials
+for each row execute function public.write_audit_log();
+
+create trigger audit_routes_changes
+after insert or update or delete on public.routes
+for each row execute function public.write_audit_log();
+
+create trigger audit_inventory_changes
+after insert or update or delete on public.inventory
+for each row execute function public.write_audit_log();
+
+create trigger audit_disruptions_changes
+after insert or update or delete on public.disruptions
+for each row execute function public.write_audit_log();
+
+create trigger audit_scenarios_changes
+after insert or update or delete on public.scenarios
+for each row execute function public.write_audit_log();
+
+create trigger audit_simulation_runs_changes
+after insert or update or delete on public.simulation_runs
+for each row execute function public.write_audit_log();
+
+create trigger audit_recovery_plans_changes
+after insert or update or delete on public.recovery_plans
+for each row execute function public.write_audit_log();
+
+-- =========================================================
 -- RECOVERY PLAN APPROVAL WORKFLOW
 -- =========================================================
 -- Allowed transitions:
@@ -439,22 +591,7 @@ begin
     end
   where id = target_plan_id;
 
-  insert into public.audit_logs (
-    organization_id,
-    actor_user_id,
-    action,
-    entity_type,
-    entity_id,
-    metadata
-  )
-  values (
-    plan_record.organization_id,
-    current_user_id,
-    'recovery_plan_' || new_status,
-    'recovery_plan',
-    target_plan_id,
-    jsonb_build_object('note', decision_note)
-  );
+  -- The recovery_plans audit trigger records this status change.
 end;
 $$;
 
@@ -491,6 +628,171 @@ on public.recovery_plans(organization_id);
 
 create index audit_logs_org_idx
 on public.audit_logs(organization_id);
+
+
+-- =========================================================
+-- IMMUTABLE FIELD PROTECTION
+-- =========================================================
+
+-- Create the trigger function FIRST.
+create or replace function public.prevent_immutable_field_changes()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  field_name text;
+begin
+  foreach field_name in array tg_argv loop
+    if (to_jsonb(old) -> field_name)
+       is distinct from
+       (to_jsonb(new) -> field_name) then
+      raise exception 'Field % cannot be changed', field_name;
+    end if;
+  end loop;
+
+  return new;
+end;
+$$;
+
+-- Profiles
+create trigger profiles_immutable_fields
+before update on public.profiles
+for each row execute function public.prevent_immutable_field_changes(
+  'id', 'created_at'
+);
+
+-- Organizations
+create trigger organizations_immutable_fields
+before update on public.organizations
+for each row execute function public.prevent_immutable_field_changes(
+  'id', 'created_by', 'created_at'
+);
+
+-- Suppliers
+create trigger suppliers_immutable_fields
+before update on public.suppliers
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_at'
+);
+
+-- Facilities
+create trigger facilities_immutable_fields
+before update on public.facilities
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_at'
+);
+
+-- Materials
+create trigger materials_immutable_fields
+before update on public.materials
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_at'
+);
+
+-- Routes
+create trigger routes_immutable_fields
+before update on public.routes
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_at'
+);
+
+-- Inventory
+create trigger inventory_immutable_fields
+before update on public.inventory
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_at'
+);
+
+-- Disruptions
+create trigger disruptions_immutable_fields
+before update on public.disruptions
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_by', 'created_at'
+);
+
+-- Scenarios
+create trigger scenarios_immutable_fields
+before update on public.scenarios
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_by', 'created_at'
+);
+
+-- Simulation runs
+create trigger simulation_runs_immutable_fields
+before update on public.simulation_runs
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'created_by', 'created_at'
+);
+
+-- Recovery plans
+create trigger recovery_plans_immutable_fields
+before update on public.recovery_plans
+for each row execute function public.prevent_immutable_field_changes(
+  'organization_id', 'simulation_run_id', 'created_by', 'created_at'
+);
+
+-- =========================================================
+-- DISRUPTION ENTITY VALIDATION
+-- =========================================================
+
+create or replace function public.validate_disruption_entity()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  entity_exists boolean := false;
+begin
+  case new.affected_entity_type
+    when 'supplier' then
+      select exists (
+        select 1 from public.suppliers
+        where id = new.affected_entity_id
+          and organization_id = new.organization_id
+      ) into entity_exists;
+
+    when 'facility' then
+      select exists (
+        select 1 from public.facilities
+        where id = new.affected_entity_id
+          and organization_id = new.organization_id
+      ) into entity_exists;
+
+    when 'material' then
+      select exists (
+        select 1 from public.materials
+        where id = new.affected_entity_id
+          and organization_id = new.organization_id
+      ) into entity_exists;
+
+    when 'route' then
+      select exists (
+        select 1 from public.routes
+        where id = new.affected_entity_id
+          and organization_id = new.organization_id
+      ) into entity_exists;
+
+    else
+      raise exception 'Unsupported disruption entity type';
+  end case;
+
+  if not entity_exists then
+    raise exception 'Affected entity does not exist in this organization';
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger disruptions_validate_entity
+before insert or update of
+  affected_entity_type,
+  affected_entity_id,
+  organization_id
+on public.disruptions
+for each row execute function public.validate_disruption_entity();
+
 
 -- =========================================================
 -- ROW LEVEL SECURITY
@@ -1005,6 +1307,12 @@ from public, anon;
 revoke all on function public.transition_recovery_plan(uuid, text, text)
 from public, anon;
 
+revoke all on function public.set_updated_at()
+from public, anon, authenticated;
+
+revoke all on function public.write_audit_log()
+from public, anon, authenticated;
+
 grant execute on function public.is_org_member(uuid)
 to authenticated;
 
@@ -1019,6 +1327,42 @@ to authenticated;
 
 grant execute on function public.transition_recovery_plan(uuid, text, text)
 to authenticated;
+
+
+-- =========================================================
+-- EXPLICIT AUTHENTICATED TABLE PERMISSIONS
+-- =========================================================
+
+grant usage on schema public to authenticated;
+
+grant select, insert, update, delete
+on table
+  public.profiles,
+  public.organizations,
+  public.memberships,
+  public.suppliers,
+  public.facilities,
+  public.materials,
+  public.routes,
+  public.inventory,
+  public.disruptions,
+  public.scenarios,
+  public.simulation_runs,
+  public.recovery_plans,
+  public.audit_logs
+to authenticated;
+
+-- Keep entities referenced by disruptions from being physically deleted
+-- through the client API. Archive them by changing their status instead.
+-- This also avoids orphaning the polymorphic affected_entity reference.
+revoke delete
+on table
+  public.suppliers,
+  public.facilities,
+  public.materials,
+  public.routes
+from authenticated;
+
 
 -- =========================================================
 -- COLUMN-LEVEL PERMISSIONS
