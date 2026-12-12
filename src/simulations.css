@@ -826,3 +826,119 @@
     min-width: 760px;
   }
 }
+
+
+/* Baseline vs disruption inventory comparison */
+.sim-inventory-comparison {
+  display: grid;
+  gap: 16px;
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid var(--border, #e4e8ef);
+  border-radius: 14px;
+  background: var(--surface-soft, #f8fafc);
+  min-width: 0;
+}
+
+.sim-inventory-comparison-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.sim-inventory-comparison-head h4 {
+  margin: 5px 0 4px;
+  color: var(--text, #172033);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.sim-inventory-comparison-head p {
+  margin: 0;
+  color: var(--muted, #748096);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sim-comparison-tag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 9px;
+  border: 1px solid var(--border, #dce2eb);
+  border-radius: 999px;
+  color: var(--muted, #64748b);
+  background: var(--surface, #fff);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.sim-comparison-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sim-comparison-kpis>div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  min-height: 100px;
+  padding: 14px;
+  border: 1px solid var(--border, #e4e8ef);
+  border-radius: 11px;
+  background: var(--surface, #fff);
+}
+
+.sim-comparison-kpis span {
+  color: var(--muted, #748096);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sim-comparison-kpis strong {
+  color: var(--text, #172033);
+  font-size: 25px;
+  line-height: 1.1;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.sim-comparison-kpis small {
+  color: var(--muted, #748096);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.sim-comparison-table {
+  min-width: 900px;
+}
+
+@media (max-width: 760px) {
+  .sim-inventory-comparison {
+    padding: 13px;
+  }
+
+  .sim-comparison-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .sim-comparison-kpis>div {
+    min-height: 82px;
+  }
+
+  .sim-inventory-comparison-head {
+    flex-direction: column;
+  }
+}
+
+
+/* Wider comparison layout when workspace-wide facility context is shown. */
+.sim-comparison-facility-table {
+  min-width: 1080px;
+}

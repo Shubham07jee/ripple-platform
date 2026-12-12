@@ -151,6 +151,34 @@ type NetworkImpactSummary = {
   relationship_note?: string
 }
 
+type InventoryMaterialComparison = {
+  material_id: string
+  material_name: string
+  unit: string
+  baseline_records: number
+  baseline_on_hand: number
+  baseline_reserved: number
+  baseline_available: number
+  exposed_records: number
+  exposed_on_hand: number
+  exposed_reserved: number
+  exposed_available: number
+  outside_exposure_available: number
+  exposure_percent: number | null
+  workspace_baseline_available: number
+  workspace_outside_facility_available: number
+  workspace_exposure_percent: number | null
+}
+
+type InventoryComparison = {
+  method: 'recorded_relationship_exposure'
+  status: 'calculated' | 'no_matching_materials' | 'not_applicable'
+  baseline_material_count: number
+  exposed_material_count: number
+  materials: InventoryMaterialComparison[]
+  note: string
+}
+
 type SimulationSummary = {
   assessment_type?: string
   severity?: string
@@ -160,6 +188,7 @@ type SimulationSummary = {
   directly_affected_assets?: AffectedAsset[]
   network_counts?: NetworkCounts
   inventory_snapshot?: InventorySnapshot | null
+  inventory_comparison?: InventoryComparison | null
   supplier_material_dependency?: SupplierMaterialDependency | null
   facility_exposure?: FacilityExposureSummary | null
   facility_risk_assessment?: FacilityRiskSummary | null
@@ -463,6 +492,7 @@ const load = useCallback(async (showLoading = true) => {
     : []
 
   const inventory = currentSummary.inventory_snapshot ?? null
+  const inventoryComparison = currentSummary.inventory_comparison ?? null
   const networkImpact = currentSummary.network_impact ?? null
   const supplierDependency =
     currentSummary.supplier_material_dependency ?? null
@@ -975,6 +1005,138 @@ const load = useCallback(async (showLoading = true) => {
 
       const relatedAvailable = relatedOnHand - relatedReserved
 
+      // STEP 7A: Compare workspace baseline with inventory exposed through
+      // relationships that are explicitly represented in the saved schema.
+      // This measures exposure only; it does not model stock depletion.
+      const comparisonMaterialIds = new Set<string>()
+      if (disruptionType === 'supplier' || disruptionType === 'facility') {
+        affectedMaterialIds.forEach(id => comparisonMaterialIds.add(id))
+      } else if (disruptionType === 'material') {
+        comparisonMaterialIds.add(selectedDisruption.affected_entity_id)
+      }
+
+      const inventoryComparisonMaterials: InventoryMaterialComparison[] =
+        allMaterials
+          .filter(material => comparisonMaterialIds.has(material.id))
+          .map(material => {
+            const workspaceBaselineRows = allInventory.filter(
+              row => row.material_id === material.id
+            )
+            const facilityBaselineRows = allInventory.filter(
+              row =>
+                row.material_id === material.id &&
+                row.facility_id === selectedDisruption.affected_entity_id
+            )
+            // Keep the original facility-specific baseline for facility
+            // disruptions. Add workspace-wide context separately below.
+            const baselineRows =
+              disruptionType === 'facility'
+                ? facilityBaselineRows
+                : workspaceBaselineRows
+            const exposedRows = relatedInventory.filter(
+              row => row.material_id === material.id
+            )
+            const sumField = (
+              rows: InventoryRow[],
+              field: 'on_hand' | 'reserved'
+            ) => rows.reduce((sum, row) => sum + asNumber(row[field]), 0)
+
+            const baselineOnHand = sumField(baselineRows, 'on_hand')
+            const baselineReserved = sumField(baselineRows, 'reserved')
+            const exposedOnHand = sumField(exposedRows, 'on_hand')
+            const exposedReserved = sumField(exposedRows, 'reserved')
+            const baselineAvailable = Math.max(
+              0,
+              baselineOnHand - baselineReserved
+            )
+            const exposedAvailable = Math.max(
+              0,
+              exposedOnHand - exposedReserved
+            )
+            const workspaceBaselineOnHand = sumField(
+              workspaceBaselineRows,
+              'on_hand'
+            )
+            const workspaceBaselineReserved = sumField(
+              workspaceBaselineRows,
+              'reserved'
+            )
+            const workspaceBaselineAvailable = Math.max(
+              0,
+              workspaceBaselineOnHand - workspaceBaselineReserved
+            )
+            const workspaceOutsideFacilityAvailable = Math.max(
+              0,
+              workspaceBaselineAvailable -
+                (disruptionType === 'facility'
+                  ? baselineAvailable
+                  : exposedAvailable)
+            )
+
+            return {
+              material_id: material.id,
+              material_name: material.name,
+              unit: material.unit,
+              baseline_records: baselineRows.length,
+              baseline_on_hand: baselineOnHand,
+              baseline_reserved: baselineReserved,
+              baseline_available: baselineAvailable,
+              exposed_records: exposedRows.length,
+              exposed_on_hand: exposedOnHand,
+              exposed_reserved: exposedReserved,
+              exposed_available: exposedAvailable,
+              outside_exposure_available: Math.max(
+                0,
+                baselineAvailable - exposedAvailable
+              ),
+              exposure_percent:
+                baselineAvailable > 0
+                  ? Math.min(
+                      100,
+                      (exposedAvailable / baselineAvailable) * 100
+                    )
+                  : null,
+              workspace_baseline_available: workspaceBaselineAvailable,
+              workspace_outside_facility_available:
+                workspaceOutsideFacilityAvailable,
+              workspace_exposure_percent:
+                workspaceBaselineAvailable > 0
+                  ? Math.min(
+                      100,
+                      ((disruptionType === 'facility'
+                        ? baselineAvailable
+                        : exposedAvailable) /
+                        workspaceBaselineAvailable) *
+                        100
+                    )
+                  : null,
+            }
+          })
+          .sort((a, b) => a.material_name.localeCompare(b.material_name))
+
+      const inventoryComparison: InventoryComparison = {
+        method: 'recorded_relationship_exposure',
+        status:
+          !['supplier', 'material', 'facility'].includes(disruptionType)
+            ? 'not_applicable'
+            : inventoryComparisonMaterials.length
+              ? 'calculated'
+              : 'no_matching_materials',
+        baseline_material_count: inventoryComparisonMaterials.length,
+        exposed_material_count: inventoryComparisonMaterials.filter(
+          item => item.exposed_records > 0
+        ).length,
+        materials: inventoryComparisonMaterials,
+        note:
+          disruptionType === 'supplier'
+            ? 'Baseline is all recorded workspace inventory for materials linked to this supplier. Exposed stock is the portion matched through those material links; it is not proof that every unit was sourced exclusively from this supplier.'
+            : disruptionType === 'material'
+              ? 'Baseline and exposed stock both cover the affected material across the workspace. This identifies material exposure, not physical stock loss.'
+              : disruptionType === 'facility'
+                ? 'Facility baseline and exposed stock show inventory recorded at the disrupted facility. Workspace baseline adds all recorded inventory for the same material across every facility; outside-facility stock is the remaining workspace quantity. These are recorded stock positions, not proof that stock elsewhere can be transferred or used.'
+                : 'Route disruptions cannot be compared against inventory because the saved schema does not link shipments or material flows to routes.',
+      }
+
       const inventoryRelationshipAvailable = [
         'material',
         'facility',
@@ -1134,6 +1296,8 @@ const load = useCallback(async (showLoading = true) => {
           limitation:
             'This is a status-based review classification, not a probability of disruption, production loss, or facility failure.',
         },
+
+        inventory_comparison: inventoryComparison,
 
         inventory_snapshot: {
           total_records: allInventory.length,
@@ -1934,6 +2098,115 @@ const load = useCallback(async (showLoading = true) => {
                         </span>
                       </div>
                     </div>
+                  )}
+                </div>
+
+                <div className="sim-inventory-comparison">
+                  <div className="sim-inventory-comparison-head">
+                    <div>
+                      <span className="sim-eyebrow">BASELINE VS DISRUPTION</span>
+                      <h4>Inventory exposure comparison</h4>
+                      <p>Recorded baseline stock compared with quantities matched to this disruption.</p>
+                    </div>
+                    <span className="sim-comparison-tag">Exposure analysis</span>
+                  </div>
+
+                  {!inventoryComparison ||
+                  inventoryComparison.status === 'not_applicable' ? (
+                    <div className="sim-inline-empty">
+                      A defensible inventory comparison is not available for this disruption type. Route-to-shipment and route-to-material relationships are not recorded.
+                    </div>
+                  ) : inventoryComparison.status === 'no_matching_materials' ? (
+                    <div className="sim-inline-empty">
+                      No affected material records were available to build a baseline comparison. Check the material and supplier–material links in Supply Network.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="sim-comparison-kpis">
+                        <div>
+                          <span>Materials assessed</span>
+                          <strong>{inventoryComparison.baseline_material_count}</strong>
+                          <small>Materials with a recorded baseline</small>
+                        </div>
+                        <div>
+                          <span>Materials exposed</span>
+                          <strong>{inventoryComparison.exposed_material_count}</strong>
+                          <small>Materials with matched inventory records</small>
+                        </div>
+                        <div>
+                          <span>{currentSummary.affected_asset_type === 'facility' ? 'Stock outside facility' : 'Outside exposure'}</span>
+                          <strong>{inventoryComparison.materials.filter(item => currentSummary.affected_asset_type === 'facility' ? item.workspace_outside_facility_available > 0 : item.outside_exposure_available > 0).length}</strong>
+                          <small>{currentSummary.affected_asset_type === 'facility' ? 'Materials with available stock at other facilities' : 'Materials with available stock outside the match'}</small>
+                        </div>
+                      </div>
+
+                      <div className="sim-assumption">
+                        <CheckCircle2 size={17} />
+                        <div>
+                          <strong>How to read this comparison</strong>
+                          <span>{inventoryComparison.note} Values are compared per material and retain their original units. Exposure is not inventory loss, shortage, or a forecast.</span>
+                        </div>
+                      </div>
+
+                      <div className="sim-table-wrap">
+                        <table className={`sim-table sim-comparison-table ${currentSummary.affected_asset_type === 'facility' ? 'sim-comparison-facility-table' : ''}`}>
+                          <thead>
+                            <tr>
+                              <th>Material</th>
+                              <th>Unit</th>
+                              {currentSummary.affected_asset_type === 'facility' ? (
+                                <>
+                                  <th>Facility baseline</th>
+                                  <th>Exposed at facility</th>
+                                  <th>Workspace baseline</th>
+                                  <th>Outside facility</th>
+                                  <th>Workspace exposure</th>
+                                </>
+                              ) : (
+                                <>
+                                  <th>Baseline available</th>
+                                  <th>Exposed available</th>
+                                  <th>Outside exposure</th>
+                                  <th>Exposure share</th>
+                                </>
+                              )}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {inventoryComparison.materials.map(material => (
+                              <tr key={material.material_id}>
+                                <td><strong>{material.material_name}</strong></td>
+                                <td>{material.unit || '—'}</td>
+                                {currentSummary.affected_asset_type === 'facility' ? (
+                                  <>
+                                    <td>{material.baseline_available.toLocaleString()}</td>
+                                    <td>{material.exposed_available.toLocaleString()}</td>
+                                    <td>{asNumber(material.workspace_baseline_available).toLocaleString()}</td>
+                                    <td>{asNumber(material.workspace_outside_facility_available).toLocaleString()}</td>
+                                    <td>
+                                      {material.workspace_exposure_percent == null
+                                        ? 'Not measurable (zero workspace baseline)'
+                                        : `${material.workspace_exposure_percent.toFixed(1)}%`}
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td>{material.baseline_available.toLocaleString()}</td>
+                                    <td>{material.exposed_available.toLocaleString()}</td>
+                                    <td>{material.outside_exposure_available.toLocaleString()}</td>
+                                    <td>
+                                      {material.exposure_percent == null
+                                        ? 'Not measurable (zero baseline)'
+                                        : `${material.exposure_percent.toFixed(1)}%`}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )}
                 </div>
 
