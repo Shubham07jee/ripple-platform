@@ -93,29 +93,73 @@ const importOptions: {
         },
     ]
 
+
 function parseCsv(content: string): string[][] {
     const text = content.replace(/^\uFEFF/, '')
     const rows: string[][] = []
     let row: string[] = []
     let cell = ''
     let quoted = false
+    let quoteClosed = false
 
     for (let i = 0; i < text.length; i++) {
         const char = text[i]
         const next = text[i + 1]
 
-        if (char === '"' && quoted && next === '"') {
-            cell += '"'
-            i++
-        } else if (char === '"') {
-            quoted = !quoted
-        } else if (char === ',' && !quoted) {
+        if (quoted) {
+            if (char === '"' && next === '"') {
+                cell += '"'
+                i++
+            } else if (char === '"') {
+                quoted = false
+                quoteClosed = true
+            } else {
+                cell += char
+            }
+
+            continue
+        }
+
+        if (quoteClosed) {
+            if (char === ',') {
+                row.push(cell.trim())
+                cell = ''
+                quoteClosed = false
+            } else if (char === '\n' || char === '\r') {
+                if (char === '\r' && next === '\n') i++
+
+                row.push(cell.trim())
+                if (row.some(value => value !== '')) rows.push(row)
+
+                row = []
+                cell = ''
+                quoteClosed = false
+            } else if (char !== ' ' && char !== '\t') {
+                throw new Error(
+                    `Invalid CSV: unexpected character after a closing quotation mark near character ${i + 1}.`,
+                )
+            }
+
+            continue
+        }
+
+        if (char === '"') {
+            if (cell.length > 0) {
+                throw new Error(
+                    `Invalid CSV: unexpected quotation mark near character ${i + 1}.`,
+                )
+            }
+
+            quoted = true
+        } else if (char === ',') {
             row.push(cell.trim())
             cell = ''
-        } else if ((char === '\n' || char === '\r') && !quoted) {
+        } else if (char === '\n' || char === '\r') {
             if (char === '\r' && next === '\n') i++
+
             row.push(cell.trim())
             if (row.some(value => value !== '')) rows.push(row)
+
             row = []
             cell = ''
         } else {
@@ -123,13 +167,16 @@ function parseCsv(content: string): string[][] {
         }
     }
 
+    if (quoted) {
+        throw new Error('The CSV contains an unclosed quotation mark.')
+    }
+
     row.push(cell.trim())
     if (row.some(value => value !== '')) rows.push(row)
 
-    if (quoted) throw new Error('The CSV contains an unclosed quotation mark.')
-
     return rows
 }
+
 
 function numberValue(value: string, field: string, rowNumber: number): number | null {
     if (!value.trim()) return null
@@ -267,11 +314,27 @@ export default function DataImports() {
                 throw new Error(`Missing required CSV columns: ${missingHeaders.join(', ')}`)
             }
 
-            const dataRows = parsed.slice(1).map(values => {
+            const rawDataRows = parsed.slice(1)
+
+            const invalidRowIndex = rawDataRows.findIndex(
+                values => values.length !== fileHeaders.length,
+            )
+
+            if (invalidRowIndex !== -1) {
+                const invalidRow = rawDataRows[invalidRowIndex]
+
+                throw new Error(
+                    `Row ${invalidRowIndex + 2} has ${invalidRow.length} columns, but ${fileHeaders.length} were expected. Check for missing values, extra commas, or quotation marks.`,
+                )
+            }
+
+            const dataRows = rawDataRows.map(values => {
                 const record: CsvRow = {}
+
                 fileHeaders.forEach((header, index) => {
-                    record[header] = values[index] ?? ''
+                    record[header] = values[index]
                 })
+
                 return record
             })
 
