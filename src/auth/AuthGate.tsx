@@ -168,10 +168,10 @@ export default function AuthGate({ children }: Props) {
   )
 
   useEffect(() => {
-    if (session && !recoveryMode) {
-      void refreshWorkspaces()
-    }
-  }, [session, recoveryMode, refreshWorkspaces])
+  if (session && !recoveryMode) {
+    void Promise.resolve().then(() => refreshWorkspaces())
+  }
+}, [session, recoveryMode, refreshWorkspaces])
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut()

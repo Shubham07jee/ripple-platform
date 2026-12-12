@@ -43,13 +43,95 @@ type Disruption = {
   starts_at: string
 }
 
+type AffectedAsset = {
+  id: string
+  name: string
+  type: string
+}
+
+type InventorySnapshot = {
+  total_records?: number
+  total_on_hand?: number
+  total_reserved?: number
+  total_available?: number
+  related_records?: number
+  related_available?: number
+  relationship_matched?: boolean
+  records?: number
+  on_hand?: number
+  reserved?: number
+  available?: number
+  assessment_note?: string
+}
+
+type NetworkCounts = {
+  suppliers?: number
+  facilities?: number
+  materials?: number
+  routes?: number
+  inventory?: number
+  supplier_material_links?: number
+}
+
+type SupplierMaterialDependency = {
+  applicable?: boolean
+  linked_materials?: number
+  link_records?: number
+  related_inventory_records?: number
+  related_available?: number
+  assessment_note?: string
+  linked_material_details?: FacilityMaterialBreakdown[]
+}
+
+type FacilityExposureSummary = {
+  applicable?: boolean
+  exposed_facilities?: number
+  inventory_records?: number
+  total_on_hand?: number
+  total_available?: number
+  assessment_note?: string
+  facility_details?: FacilityExposure[]
+}
+
+type FacilityRiskSummary = {
+  applicable?: boolean
+  assessment_note?: string
+  attention_counts?: {
+    high?: number
+    elevated?: number
+    routine?: number
+    unverified?: number
+  }
+  facility_details?: FacilityRiskAssessment[]
+}
+
+type SimulationSummary = {
+  assessment_type?: string
+  severity?: string
+  affected_asset_type?: string
+  affected_asset_id?: string
+  affected_asset_name?: string
+  directly_affected_assets?: AffectedAsset[]
+  network_counts?: NetworkCounts
+  inventory_snapshot?: InventorySnapshot | null
+  supplier_material_dependency?: SupplierMaterialDependency | null
+  facility_exposure?: FacilityExposureSummary | null
+  facility_risk_assessment?: FacilityRiskSummary | null
+  limitations?: string[]
+}
+
+type SimulationInputSnapshot = {
+  disruption?: Disruption | null
+  [key: string]: unknown
+}
+
 type Run = {
   id: string
   scenario_id: string | null
   status: string
-  summary: Record<string, any>
+  summary: SimulationSummary
   created_at: string
-  input_snapshot: Record<string, any>
+  input_snapshot: SimulationInputSnapshot
 }
 
 type Scenario = {
@@ -257,8 +339,8 @@ export default function Simulations() {
 
   const canEdit = ['owner', 'admin', 'analyst'].includes(role)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+const load = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true)
     setError('')
 
     const [d, s, r] = await Promise.all([
@@ -283,6 +365,8 @@ export default function Simulations() {
         .order('created_at', { ascending: false })
         .limit(50),
     ])
+
+    setError('')
 
     if (d.error || s.error || r.error) {
       setError(
@@ -309,7 +393,7 @@ export default function Simulations() {
   }, [workspace.id, selected, activeRun])
 
   useEffect(() => {
-    void load()
+    void Promise.resolve().then(() => load(false))
   }, [load])
 
   const selectedDisruption = useMemo(
@@ -322,7 +406,10 @@ export default function Simulations() {
     [runs, activeRun]
   )
 
-  const currentSummary = currentRun?.summary ?? {}
+  const currentSummary = useMemo<SimulationSummary>(
+    () => currentRun?.summary ?? {},
+    [currentRun],
+  )
 
   const affected = Array.isArray(currentSummary.directly_affected_assets)
     ? currentSummary.directly_affected_assets
@@ -1027,8 +1114,8 @@ export default function Simulations() {
         return
       }
 
-      const summary = currentRun.summary ?? {}
-      const snapshot = currentRun.input_snapshot ?? {}
+      const summary: SimulationSummary = currentRun.summary ?? {}
+      const snapshot: SimulationInputSnapshot = currentRun.input_snapshot ?? {}
       const disruption = snapshot.disruption ?? null
 
       const planName = `${scenarioName(currentRun.scenario_id)} — Recovery Plan`
@@ -1154,7 +1241,7 @@ export default function Simulations() {
 
   const hasInventoryRelationship =
     inventory?.relationship_matched ??
-    Boolean(inventory && inventory.records > 0)
+    Boolean(inventory && (inventory.records ?? 0) > 0)
 
   const linkedMaterialDetails = Array.isArray(
     supplierDependency?.linked_material_details
@@ -1653,7 +1740,7 @@ export default function Simulations() {
                         </tr>
                       </thead>
                       <tbody>
-                        {linkedMaterialDetails.map((material: any) => (
+                        {linkedMaterialDetails.map(material => (
                           <tr key={material.material_id}>
                             <td>
                               <strong>{material.material_name}</strong>
@@ -2096,7 +2183,7 @@ export default function Simulations() {
                       </tr>
                     </thead>
                     <tbody>
-                      {affected.map((a: any, i: number) => (
+                      {affected.map((a, i) => (
                         <tr key={a.id ?? i}>
                           <td>{a.name}</td>
                           <td>{assetLabel[a.type] ?? a.type}</td>

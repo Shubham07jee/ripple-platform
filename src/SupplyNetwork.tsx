@@ -352,8 +352,8 @@ export default function SupplyNetwork() {
   }, [current.table, workspace.id])
 
   useEffect(() => {
-    void load()
-  }, [load])
+  void Promise.resolve().then(() => load())
+}, [load])
 
   const filteredRows = useMemo(() => {
     const query = search.trim().toLowerCase()
