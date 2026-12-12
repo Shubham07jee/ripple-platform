@@ -1,0 +1,243 @@
+
+.data-imports {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+}
+
+.data-imports-heading,
+.data-imports-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.data-imports-heading h2,
+.data-imports-card h3 {
+  margin: 0 0 7px;
+  color: var(--text-primary, #172033);
+}
+
+.data-imports-heading p,
+.data-imports-muted {
+  margin: 0;
+  color: var(--text-secondary, #758096);
+  font-size: 13px;
+}
+
+.data-imports-workspace {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-secondary, #f1f4f9);
+  color: var(--text-secondary, #68748a);
+  font-size: 12px;
+}
+
+.data-imports-card {
+  padding: 22px;
+  border: 1px solid var(--border-color, #e5e9f0);
+  border-radius: 12px;
+  background: var(--card-bg, #fff);
+}
+
+.data-imports-card h3 {
+  font-size: 15px;
+}
+
+.data-imports-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.data-import-option {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 15px;
+  text-align: left;
+  border: 1px solid var(--border-color, #e5e9f0);
+  border-radius: 9px;
+  background: var(--card-bg, #fff);
+  color: var(--text-primary, #172033);
+  cursor: pointer;
+}
+
+.data-import-option.selected {
+  border-color: #4778e8;
+  background: rgba(71, 120, 232, 0.06);
+}
+
+.data-import-option strong {
+  font-size: 13px;
+}
+
+.data-import-option span {
+  color: var(--text-secondary, #758096);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.data-import-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.data-imports-headers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 12px 0 18px;
+}
+
+.data-imports-headers code {
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--surface-secondary, #f1f4f9);
+  color: var(--text-secondary, #59677e);
+  font-size: 11px;
+}
+
+.data-imports-upload {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  padding: 30px 16px;
+  border: 1px dashed var(--border-color, #cbd3e0);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.data-imports-upload input {
+  max-width: 100%;
+}
+
+.data-imports-upload strong {
+  color: var(--text-primary, #172033);
+  font-size: 14px;
+}
+
+.data-imports-upload span {
+  color: var(--text-secondary, #758096);
+  font-size: 12px;
+}
+
+.data-imports-error {
+  color: #d04444;
+  font-size: 13px;
+}
+
+.data-imports-warning {
+  margin: 16px 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff8e8;
+  color: #94651a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.data-imports-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin-top: 14px;
+}
+
+.data-imports-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.data-imports-table th,
+.data-imports-table td {
+  padding: 11px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-color, #e5e9f0);
+}
+
+.data-imports-table th {
+  color: var(--text-secondary, #758096);
+  background: var(--surface-secondary, #f6f8fb);
+  font-weight: 600;
+}
+
+.data-imports-table td {
+  color: var(--text-primary, #344054);
+}
+
+.data-imports-submit,
+.data-imports-clear {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.data-imports-submit {
+  background: #356de5;
+  color: white;
+}
+
+.data-imports-submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.data-imports-clear {
+  background: var(--surface-secondary, #f1f4f9);
+  color: var(--text-secondary, #59677e);
+}
+
+.data-imports-result {
+  color: #16834b;
+  font-size: 14px;
+}
+
+.data-imports-result strong {
+  font-size: 22px;
+}
+
+.data-imports-success {
+  color: #16834b;
+  font-size: 13px;
+}
+
+.data-imports-failures {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff3f3;
+  color: #a53d3d;
+  font-size: 12px;
+}
+
+.data-imports-alert {
+  padding: 13px;
+  border-radius: 8px;
+  background: #fff8e8;
+  color: #94651a;
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  .data-imports-card {
+    padding: 15px;
+  }
+
+  .data-imports-heading {
+    align-items: flex-start;
+  }
+}

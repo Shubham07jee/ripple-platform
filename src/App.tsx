@@ -1,4 +1,4 @@
-
+import DataImports from './DataImports'
 import { useMemo, useState } from 'react'
 import type { ComponentType } from 'react'
 
@@ -662,6 +662,8 @@ function DashboardApp() {
             <Simulations />
           ) : activePage === 'Recovery Plans' ? (
             <RecoveryPlans />
+          ) : activePage === 'Data Imports' ? (
+            <DataImports />
           ) : activePage === 'Overview' ? (
             <>
               <div className="insight-banner">
