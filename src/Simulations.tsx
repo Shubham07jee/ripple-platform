@@ -105,6 +105,52 @@ type FacilityRiskSummary = {
   facility_details?: FacilityRiskAssessment[]
 }
 
+type NetworkImpactFacility = {
+  id: string
+  name: string
+  city: string | null
+  status: string
+  relationship: 'directly_disrupted' | 'inventory_holding_location' | 'route_endpoint'
+}
+
+type NetworkImpactRoute = {
+  id: string
+  name: string
+  status: string
+  origin_facility_id: string | null
+  destination_facility_id: string | null
+  origin_facility_name: string
+  destination_facility_name: string
+  lead_time_hours: number | null
+  relationship: 'directly_disrupted' | 'connected_to_disrupted_facility'
+}
+
+type NetworkImpactMaterial = {
+  id: string
+  name: string
+  unit: string
+  status: string
+}
+
+type NetworkImpactSummary = {
+  method?: string
+  affected_facility_count?: number
+  affected_route_count?: number
+  affected_material_count?: number
+  affected_facilities?: NetworkImpactFacility[]
+  affected_routes?: NetworkImpactRoute[]
+  affected_materials?: NetworkImpactMaterial[]
+  related_inventory?: {
+    records?: number
+    on_hand?: number
+    reserved?: number
+    available?: number
+    context_only?: boolean
+    note?: string
+  }
+  relationship_note?: string
+}
+
 type SimulationSummary = {
   assessment_type?: string
   severity?: string
@@ -117,6 +163,7 @@ type SimulationSummary = {
   supplier_material_dependency?: SupplierMaterialDependency | null
   facility_exposure?: FacilityExposureSummary | null
   facility_risk_assessment?: FacilityRiskSummary | null
+  network_impact?: NetworkImpactSummary | null
   limitations?: string[]
 }
 
@@ -416,6 +463,7 @@ const load = useCallback(async (showLoading = true) => {
     : []
 
   const inventory = currentSummary.inventory_snapshot ?? null
+  const networkImpact = currentSummary.network_impact ?? null
   const supplierDependency =
     currentSummary.supplier_material_dependency ?? null
   const facilityExposure = currentSummary.facility_exposure ?? null
@@ -545,6 +593,8 @@ const load = useCallback(async (showLoading = true) => {
         selectedDisruption.affected_entity_type
       ]?.find(x => x.id === selectedDisruption.affected_entity_id)
 
+      const disruptionType = selectedDisruption.affected_entity_type
+
       // STEP 1: Find materials linked to the disrupted supplier.
       const supplierLinks =
         selectedDisruption.affected_entity_type === 'supplier'
@@ -578,6 +628,123 @@ const load = useCallback(async (showLoading = true) => {
 
         return false
       })
+
+      // STEP 2A: Trace only relationships represented in the saved schema.
+      // Supplier/material links reach inventory locations; facility links reach
+      // connected routes; route links reach their two endpoint facilities.
+      const affectedFacilityIds = new Set<string>()
+      const affectedRouteIds = new Set<string>()
+      const affectedMaterialIds = new Set<string>()
+
+      if (disruptionType === 'supplier') {
+        linkedMaterialIds.forEach(id => affectedMaterialIds.add(id))
+        relatedInventory.forEach(row => affectedFacilityIds.add(row.facility_id))
+      } else if (disruptionType === 'material') {
+        affectedMaterialIds.add(selectedDisruption.affected_entity_id)
+        relatedInventory.forEach(row => affectedFacilityIds.add(row.facility_id))
+      } else if (disruptionType === 'facility') {
+        affectedFacilityIds.add(selectedDisruption.affected_entity_id)
+        allRoutes.forEach(route => {
+          if (
+            route.origin_facility_id === selectedDisruption.affected_entity_id ||
+            route.destination_facility_id === selectedDisruption.affected_entity_id
+          ) {
+            affectedRouteIds.add(route.id)
+          }
+        })
+        relatedInventory.forEach(row => affectedMaterialIds.add(row.material_id))
+      } else if (disruptionType === 'route') {
+        const disruptedRoute = allRoutes.find(
+          route => route.id === selectedDisruption.affected_entity_id
+        )
+        if (disruptedRoute) {
+          affectedRouteIds.add(disruptedRoute.id)
+          if (disruptedRoute.origin_facility_id) {
+            affectedFacilityIds.add(disruptedRoute.origin_facility_id)
+          }
+          if (disruptedRoute.destination_facility_id) {
+            affectedFacilityIds.add(disruptedRoute.destination_facility_id)
+          }
+        }
+      }
+
+      const networkAffectedFacilities: NetworkImpactFacility[] =
+        allFacilities
+          .filter(facility => affectedFacilityIds.has(facility.id))
+          .map(facility => ({
+            id: facility.id,
+            name: facility.name,
+            city: facility.city,
+            status: facility.status,
+            relationship:
+              disruptionType === 'facility'
+                ? 'directly_disrupted'
+                : disruptionType === 'route'
+                  ? 'route_endpoint'
+                  : 'inventory_holding_location',
+          }))
+
+      const networkAffectedRoutes: NetworkImpactRoute[] = allRoutes
+        .filter(route => affectedRouteIds.has(route.id))
+        .map(route => ({
+          id: route.id,
+          name: route.name,
+          status: route.status,
+          origin_facility_id: route.origin_facility_id,
+          destination_facility_id: route.destination_facility_id,
+          origin_facility_name:
+            allFacilities.find(f => f.id === route.origin_facility_id)?.name ??
+            'Unknown facility',
+          destination_facility_name:
+            allFacilities.find(f => f.id === route.destination_facility_id)?.name ??
+            'Unknown facility',
+          lead_time_hours:
+            route.lead_time_hours == null ? null : asNumber(route.lead_time_hours),
+          relationship:
+            disruptionType === 'route'
+              ? 'directly_disrupted'
+              : 'connected_to_disrupted_facility',
+        }))
+
+      const networkAffectedMaterials: NetworkImpactMaterial[] =
+        allMaterials
+          .filter(material => affectedMaterialIds.has(material.id))
+          .map(material => ({
+            id: material.id,
+            name: material.name,
+            unit: material.unit,
+            status: material.status,
+          }))
+
+      // For a route disruption, endpoint stock is context only. The schema
+      // has no shipment/order-to-route relationship proving that stock moves
+      // over the disrupted route.
+      const routeEndpointInventory =
+        disruptionType === 'route'
+          ? allInventory.filter(row => affectedFacilityIds.has(row.facility_id))
+          : []
+
+      const networkInventoryRows =
+        disruptionType === 'route' ? routeEndpointInventory : relatedInventory
+
+      const networkInventoryTotals = networkInventoryRows.reduce(
+        (totals, row) => ({
+          on_hand: totals.on_hand + asNumber(row.on_hand),
+          reserved: totals.reserved + asNumber(row.reserved),
+        }),
+        { on_hand: 0, reserved: 0 }
+      )
+
+      const networkImpactNote =
+        disruptionType === 'supplier'
+          ? 'Facilities are locations holding inventory for materials linked to the supplier. No route-to-material or production dependency is inferred.'
+          : disruptionType === 'material'
+            ? 'Facilities are locations with recorded stock of the affected material. Routes are not linked to materials in the available schema.'
+            : disruptionType === 'facility'
+              ? 'Connected routes are those whose origin or destination is the disrupted facility. Inventory and materials are matched by facility ID.'
+              : networkAffectedRoutes.length
+                ? 'The disrupted route and its endpoint facilities are identified. Endpoint inventory is contextual only; no shipment, order, or material flow is linked to this route.'
+                : 'The route record or its endpoint facilities could not be fully matched. No shipment, order, or material flow is available to infer downstream impact.'
 
       // STEP 3: Calculate inventory totals for each linked material.
       const linkedMaterialInventory = linkedMaterials.map(material => {
@@ -808,8 +975,6 @@ const load = useCallback(async (showLoading = true) => {
 
       const relatedAvailable = relatedOnHand - relatedReserved
 
-      const disruptionType = selectedDisruption.affected_entity_type
-
       const inventoryRelationshipAvailable = [
         'material',
         'facility',
@@ -832,11 +997,12 @@ const load = useCallback(async (showLoading = true) => {
         'Facility exposure identifies facilities holding linked-material inventory; it does not prove production stoppage.',
         'Facility attention classifications use saved facility status and are not predicted risk probabilities.',
         'Inventory quantities describe saved workspace records, not predicted shortages or future availability.',
+        'Route endpoint inventory is contextual only because shipment and order records are not linked to routes.',
         'No bill-of-material, multi-level propagation, financial loss, production loss, demand, or capacity forecast is calculated.',
       ]
 
       const summary = {
-        assessment_type: 'direct_asset_assessment',
+        assessment_type: 'network_relationship_assessment',
         severity: selectedDisruption.severity,
         severity_score:
           severityWeight[selectedDisruption.severity] ?? null,
@@ -853,6 +1019,28 @@ const load = useCallback(async (showLoading = true) => {
               },
             ]
           : [],
+
+        network_impact: {
+          method: 'schema_relationship_traversal',
+          affected_facility_count: networkAffectedFacilities.length,
+          affected_route_count: networkAffectedRoutes.length,
+          affected_material_count: networkAffectedMaterials.length,
+          affected_facilities: networkAffectedFacilities,
+          affected_routes: networkAffectedRoutes,
+          affected_materials: networkAffectedMaterials,
+          related_inventory: {
+            records: networkInventoryRows.length,
+            on_hand: networkInventoryTotals.on_hand,
+            reserved: networkInventoryTotals.reserved,
+            available: networkInventoryTotals.on_hand - networkInventoryTotals.reserved,
+            context_only: disruptionType === 'route',
+            note:
+              disruptionType === 'route'
+                ? 'Endpoint facility stock is displayed for context only and is not counted as route-affected inventory.'
+                : 'Inventory is matched through the saved supplier-material, material, or facility relationship.',
+          },
+          relationship_note: networkImpactNote,
+        },
 
         network_counts: {
           suppliers: allSuppliers.length,
@@ -983,7 +1171,7 @@ const load = useCallback(async (showLoading = true) => {
         },
 
         propagation_status:
-          'supplier_material_facility_inventory_status_assessment',
+          'schema_relationship_traversal_supplier_material_facility_route',
         limitations,
       }
 
@@ -1010,9 +1198,11 @@ const load = useCallback(async (showLoading = true) => {
           description: description.trim() || null,
           configuration: {
             disruption_id: selectedDisruption.id,
-            method: 'direct_asset_assessment',
+            method: 'schema_relationship_traversal',
             supplier_material_matching: true,
             facility_inventory_exposure: true,
+            facility_route_matching: true,
+            route_endpoint_context: true,
             facility_status_attention_assessment: true,
           },
           assumptions: summary.limitations,
@@ -1030,7 +1220,7 @@ const load = useCallback(async (showLoading = true) => {
         .insert({
           organization_id: workspace.id,
           scenario_id: scenarioResult.data.id,
-          engine_version: 'ripple-direct-asset-1.5',
+          engine_version: 'ripple-network-relationships-2.0',
           input_snapshot: snapshot,
           status: 'completed',
           summary,
@@ -1054,7 +1244,7 @@ const load = useCallback(async (showLoading = true) => {
       setName('')
       setDescription('')
       setNotice(
-        'Simulation completed and saved. Facility inventory exposure and status-based attention assessment are included.'
+        'Simulation completed and saved. Network relationships, connected routes, facility exposure and inventory context are included.'
       )
 
       await load()
@@ -1125,7 +1315,7 @@ const load = useCallback(async (showLoading = true) => {
           ? summary.limitations.map((item: unknown) => String(item))
           : []),
         'This recovery plan was created from a completed RIPPLE simulation.',
-        'The simulation records direct asset assessment and saved network relationships; it does not predict production loss or future shortages.',
+        'The simulation traces saved supplier-material, facility-inventory, and facility-route relationships; it does not predict production loss or future shortages.',
         'Recovery actions, feasibility, owners, deadlines and operational decisions must be verified by the workspace team.',
       ]
 
@@ -1391,13 +1581,13 @@ const load = useCallback(async (showLoading = true) => {
           </label>
 
           <div className="sim-method">
-            <strong><Network size={15} /> Current engine: Facility status and inventory exposure assessment</strong>
+            <strong><Network size={15} /> Current engine: Network relationship assessment</strong>
             <span>
               Deterministic assessment using saved workspace records.
-              Supplier disruptions are matched to linked materials and
-              facilities holding their inventory. Facility attention categories
-              are based on recorded facility status, not predicted failure
-              probabilities or production losses.
+              Supplier and material disruptions are traced to inventory
+              locations. Facility disruptions are traced to connected routes,
+              and route disruptions identify endpoint facilities. Facility
+              attention uses recorded status, not predicted failure probabilities.
             </span>
           </div>
 
@@ -1657,6 +1847,248 @@ const load = useCallback(async (showLoading = true) => {
               </div>
             </article>
           </div>
+
+          {/* Inventory Impact Assessment */}
+          <article className="sim-panel sim-inventory-assessment">
+            <div className="sim-panel-head">
+              <div>
+                <span className="sim-eyebrow">INVENTORY INTELLIGENCE</span>
+                <h3>Inventory impact assessment</h3>
+                <p>
+                  Recorded stock position at the time this simulation ran.
+                </p>
+              </div>
+              <Boxes size={22} />
+            </div>
+
+            {!inventory ? (
+              <div className="sim-inline-empty">
+                Inventory information was not saved with this simulation.
+                Run a new simulation to capture inventory totals.
+              </div>
+            ) : (
+              <>
+                <div className="sim-inventory-grid">
+                  <div>
+                    <span>Inventory records</span>
+                    <strong>{inventoryTotalRecords}</strong>
+                    <small>Across the workspace</small>
+                  </div>
+
+                  <div>
+                    <span>Total on hand</span>
+                    <strong>{inventoryTotalOnHand.toLocaleString()}</strong>
+                    <small>Recorded stock quantity</small>
+                  </div>
+
+                  <div>
+                    <span>Reserved stock</span>
+                    <strong>{inventoryTotalReserved.toLocaleString()}</strong>
+                    <small>Already reserved quantity</small>
+                  </div>
+
+                  <div>
+                    <span>Available stock</span>
+                    <strong>{inventoryTotalAvailable.toLocaleString()}</strong>
+                    <small>On hand minus reserved</small>
+                  </div>
+                </div>
+
+                <div className="sim-inventory-related">
+                  <h4>Inventory related to this disruption</h4>
+
+                  {hasInventoryRelationship ? (
+                    <>
+                      <div className="sim-inventory-related-grid">
+                        <div>
+                          <span>Matching records</span>
+                          <strong>{inventoryRelatedRecords}</strong>
+                        </div>
+                        <div>
+                          <span>Related available stock</span>
+                          <strong>
+                            {inventoryRelatedAvailable.toLocaleString()}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="sim-assumption">
+                        <CheckCircle2 size={17} />
+                        <div>
+                          <strong>Direct inventory match checked</strong>
+                          <span>
+                            {inventory.assessment_note ??
+                              'Inventory records were checked against the affected asset.'}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="sim-assumption sim-assumption-warn">
+                      <AlertTriangle size={17} />
+                      <div>
+                        <strong>No matching inventory records found</strong>
+                        <span>
+                          {inventory.assessment_note ??
+                            'No inventory records matched the affected asset.'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <p className="sim-inventory-note">
+                  Stock quantities are recorded inventory values. Available
+                  stock does not automatically mean stock is sufficient to meet
+                  demand. No shortage, supplier dependency or production loss
+                  is inferred beyond the saved supplier–material and
+                  facility-inventory relationships.
+                </p>
+              </>
+            )}
+          </article>
+
+
+          <article className="sim-panel sim-inventory-assessment">
+            <div className="sim-panel-head">
+              <div>
+                <span className="sim-eyebrow">NETWORK PROPAGATION</span>
+                <h3>Connected network impact</h3>
+                <p>Relationships traced from the selected asset using saved workspace records.</p>
+              </div>
+              <Network size={22} />
+            </div>
+
+            {!networkImpact ? (
+              <div className="sim-inline-empty">
+                This is an older simulation run. Run a new simulation to calculate connected network impact.
+              </div>
+            ) : (
+              <>
+                <div className="sim-inventory-grid">
+                  <div>
+                    <span>Connected facilities</span>
+                    <strong>{asNumber(networkImpact.affected_facility_count)}</strong>
+                    <small>Direct site, inventory locations or route endpoints</small>
+                  </div>
+                  <div>
+                    <span>Connected routes</span>
+                    <strong>{asNumber(networkImpact.affected_route_count)}</strong>
+                    <small>Direct route or routes touching the disrupted facility</small>
+                  </div>
+                  <div>
+                    <span>Related materials</span>
+                    <strong>{asNumber(networkImpact.affected_material_count)}</strong>
+                    <small>Matched through inventory or supplier links</small>
+                  </div>
+                  <div>
+                    <span>{networkImpact.related_inventory?.context_only ? 'Endpoint stock (context)' : 'Related inventory rows'}</span>
+                    <strong>{asNumber(networkImpact.related_inventory?.records)}</strong>
+                    <small>
+                      {asNumber(networkImpact.related_inventory?.available).toLocaleString()} available
+                    </small>
+                  </div>
+                </div>
+
+                <div className="sim-assumption">
+                  <CheckCircle2 size={17} />
+                  <div>
+                    <strong>Relationship trace</strong>
+                    <span>{networkImpact.relationship_note}</span>
+                  </div>
+                </div>
+
+                {(networkImpact.affected_routes?.length ?? 0) > 0 && (
+                  <div className="sim-table-wrap">
+                    <table className="sim-table">
+                      <thead>
+                        <tr>
+                          <th>Route</th>
+                          <th>Origin</th>
+                          <th>Destination</th>
+                          <th>Status</th>
+                          <th>Lead time</th>
+                          <th>Relationship</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {networkImpact.affected_routes?.map(route => (
+                          <tr key={route.id}>
+                            <td><strong>{route.name}</strong></td>
+                            <td>{route.origin_facility_name}</td>
+                            <td>{route.destination_facility_name}</td>
+                            <td>{route.status}</td>
+                            <td>{route.lead_time_hours == null ? '—' : `${route.lead_time_hours} hrs`}</td>
+                            <td>{route.relationship === 'directly_disrupted' ? 'Disrupted route' : 'Connected to facility'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {(networkImpact.affected_facilities?.length ?? 0) > 0 && (
+                  <div className="sim-table-wrap">
+                    <table className="sim-table">
+                      <thead>
+                        <tr>
+                          <th>Facility</th>
+                          <th>City</th>
+                          <th>Status</th>
+                          <th>Relationship</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {networkImpact.affected_facilities?.map(facility => (
+                          <tr key={facility.id}>
+                            <td><strong>{facility.name}</strong></td>
+                            <td>{facility.city || '—'}</td>
+                            <td>{facility.status || 'Unknown'}</td>
+                            <td>
+                              {facility.relationship === 'directly_disrupted'
+                                ? 'Directly disrupted'
+                                : facility.relationship === 'route_endpoint'
+                                  ? 'Route endpoint'
+                                  : 'Holds related inventory'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {(networkImpact.affected_materials?.length ?? 0) > 0 && (
+                  <div className="sim-table-wrap">
+                    <table className="sim-table">
+                      <thead>
+                        <tr>
+                          <th>Material</th>
+                          <th>Unit</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {networkImpact.affected_materials?.map(material => (
+                          <tr key={material.id}>
+                            <td><strong>{material.name}</strong></td>
+                            <td>{material.unit || '—'}</td>
+                            <td>{material.status || 'Unknown'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {networkImpact.related_inventory?.context_only && (
+                  <p className="sim-inventory-note">
+                    Endpoint inventory is contextual only. The database does not currently link shipments or orders to routes, so this stock is not treated as route-affected inventory.
+                  </p>
+                )}
+              </>
+            )}
+          </article>
 
           {/* Supplier-to-material dependency assessment */}
           <article className="sim-panel sim-inventory-assessment">
@@ -2060,106 +2492,6 @@ const load = useCallback(async (showLoading = true) => {
             )}
           </article>
 
-          {/* Inventory Impact Assessment */}
-          <article className="sim-panel sim-inventory-assessment">
-            <div className="sim-panel-head">
-              <div>
-                <span className="sim-eyebrow">INVENTORY INTELLIGENCE</span>
-                <h3>Inventory impact assessment</h3>
-                <p>
-                  Recorded stock position at the time this simulation ran.
-                </p>
-              </div>
-              <Boxes size={22} />
-            </div>
-
-            {!inventory ? (
-              <div className="sim-inline-empty">
-                Inventory information was not saved with this simulation.
-                Run a new simulation to capture inventory totals.
-              </div>
-            ) : (
-              <>
-                <div className="sim-inventory-grid">
-                  <div>
-                    <span>Inventory records</span>
-                    <strong>{inventoryTotalRecords}</strong>
-                    <small>Across the workspace</small>
-                  </div>
-
-                  <div>
-                    <span>Total on hand</span>
-                    <strong>{inventoryTotalOnHand.toLocaleString()}</strong>
-                    <small>Recorded stock quantity</small>
-                  </div>
-
-                  <div>
-                    <span>Reserved stock</span>
-                    <strong>{inventoryTotalReserved.toLocaleString()}</strong>
-                    <small>Already reserved quantity</small>
-                  </div>
-
-                  <div>
-                    <span>Available stock</span>
-                    <strong>{inventoryTotalAvailable.toLocaleString()}</strong>
-                    <small>On hand minus reserved</small>
-                  </div>
-                </div>
-
-                <div className="sim-inventory-related">
-                  <h4>Inventory related to this disruption</h4>
-
-                  {hasInventoryRelationship ? (
-                    <>
-                      <div className="sim-inventory-related-grid">
-                        <div>
-                          <span>Matching records</span>
-                          <strong>{inventoryRelatedRecords}</strong>
-                        </div>
-                        <div>
-                          <span>Related available stock</span>
-                          <strong>
-                            {inventoryRelatedAvailable.toLocaleString()}
-                          </strong>
-                        </div>
-                      </div>
-
-                      <div className="sim-assumption">
-                        <CheckCircle2 size={17} />
-                        <div>
-                          <strong>Direct inventory match checked</strong>
-                          <span>
-                            {inventory.assessment_note ??
-                              'Inventory records were checked against the affected asset.'}
-                          </span>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="sim-assumption sim-assumption-warn">
-                      <AlertTriangle size={17} />
-                      <div>
-                        <strong>No matching inventory records found</strong>
-                        <span>
-                          {inventory.assessment_note ??
-                            'No inventory records matched the affected asset.'}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <p className="sim-inventory-note">
-                  Stock quantities are recorded inventory values. Available
-                  stock does not automatically mean stock is sufficient to meet
-                  demand. No shortage, supplier dependency or production loss
-                  is inferred beyond the saved supplier–material and
-                  facility-inventory relationships.
-                </p>
-              </>
-            )}
-          </article>
-
           <div className="sim-analytics-grid sim-detail-grid">
             <article className="sim-panel">
               <div className="sim-panel-head">
@@ -2289,12 +2621,11 @@ const load = useCallback(async (showLoading = true) => {
 
       <div className="sim-disclaimer">
         <ShieldAlert size={16} />
-        Decision support only. Charts describe stored workspace records and
-        this run's measured findings; they are not forecasts. Supplier
-        relationships are checked at the first level. Facility attention
-        categories are based on saved facility status and are not predicted
-        risk probabilities. Production propagation, predicted shortages and
-        financial impact are not calculated.
+        Decision support only. Findings trace relationships present in saved
+        workspace records; they are not forecasts. Route endpoint stock is
+        contextual because shipments and orders are not linked to routes.
+        Facility attention uses saved status only. Production propagation,
+        predicted shortages and financial impact are not calculated.
       </div>
     </section>
   )
