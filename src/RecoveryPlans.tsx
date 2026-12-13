@@ -1,4 +1,4 @@
-
+import { generateRecoveryRecommendations } from './recoveryRecommendations'
 import { useCallback, useEffect, useState } from 'react'
 import {
     AlertCircle,
@@ -21,6 +21,7 @@ import {
 
 import { useRippleAuth } from './auth/AuthContext'
 import { supabase } from './lib/supabase'
+
 
 type ApprovalStatus = 'draft' | 'pending' | 'approved' | 'rejected'
 
@@ -234,7 +235,9 @@ const fieldLabel: React.CSSProperties = {
 }
 
 export default function RecoveryPlans() {
+    const [addingRecommendationId, setAddingRecommendationId] = useState<string | null>(null)
     const { workspace, user, role } = useRippleAuth()
+
 
     const [plans, setPlans] = useState<RecoveryPlan[]>([])
     const [actions, setActions] = useState<RecoveryAction[]>([])
@@ -302,13 +305,18 @@ export default function RecoveryPlans() {
     const selectedPlan =
         plans.find((plan) => plan.id === selectedPlanId) ?? null
 
-const loadActions = useCallback(async (showLoading = true) => {
+    const recommendations = selectedPlan
+        ? generateRecoveryRecommendations(selectedPlan.estimated_metrics)
+        : []
+
+
+    const loadActions = useCallback(async (showLoading = true) => {
         if (!workspace?.id || !selectedPlanId) {
             setActions([])
             return
         }
 
-    if (showLoading) setActionsLoading(true)
+        if (showLoading) setActionsLoading(true)
 
         try {
             const result = await supabase
@@ -334,6 +342,71 @@ const loadActions = useCallback(async (showLoading = true) => {
     useEffect(() => {
         void Promise.resolve().then(() => loadActions(false))
     }, [loadActions])
+
+    const addRecommendedAction = async (
+        recommendation: ReturnType<typeof generateRecoveryRecommendations>[number],
+    ) => {
+        if (!selectedPlan || !workspace?.id || !user?.id) {
+            setError('Your workspace or user information is unavailable.')
+            return
+        }
+
+        if (!canCreateOrSubmit) {
+            setError('Your workspace role cannot manage recovery actions.')
+            return
+        }
+
+        const alreadyExists = actions.some(
+            (action) =>
+                action.title.trim().toLowerCase() ===
+                recommendation.title.trim().toLowerCase(),
+        )
+
+        if (alreadyExists) {
+            setNotice('This recommendation is already present in the action list.')
+            return
+        }
+
+        setAddingRecommendationId(recommendation.id)
+        setError('')
+        setNotice('')
+
+        try {
+            const result = await supabase
+                .from('recovery_actions')
+                .insert({
+                    organization_id: workspace.id,
+                    recovery_plan_id: selectedPlan.id,
+                    title: recommendation.title,
+                    description: `${recommendation.description}\n\nReason: ${recommendation.reason}\nEvidence: ${recommendation.evidence}\nConfirmation required: ${recommendation.confirmation}`,
+                    priority: recommendation.priority,
+                    status: 'pending',
+                    assigned_to: null,
+                    due_date: null,
+                    completed_at: null,
+                    created_by: user.id,
+                })
+                .select('*')
+                .single()
+
+            if (result.error) throw new Error(result.error.message)
+
+            setActions((current) => [
+                result.data as RecoveryAction,
+                ...current,
+            ])
+
+            setNotice(`"${recommendation.title}" added to recovery actions.`)
+        } catch (e) {
+            setError(
+                e instanceof Error
+                    ? e.message
+                    : 'Could not add the recommended recovery action.',
+            )
+        } finally {
+            setAddingRecommendationId(null)
+        }
+    }
 
     const resetActionForm = () => {
         setActionForm(initialActionForm)
@@ -936,6 +1009,161 @@ const loadActions = useCallback(async (showLoading = true) => {
                                     </div>
                                 </div>
                             </div>
+
+                            {/* CONTEXT-AWARE RECOVERY RECOMMENDATIONS */}
+                            <div style={cardStyle}>
+                                <div style={{ marginBottom: 17 }}>
+                                    <h4 style={sectionTitle}>Recommended recovery actions</h4>
+                                    <p style={{
+                                        margin: '6px 0 0',
+                                        color: '#8993a5',
+                                        fontSize: 12,
+                                        lineHeight: 1.7,
+                                    }}>
+                                        Suggested actions generated from the disruption type and
+                                        recorded simulation evidence. Review each suggestion before
+                                        adding it to your recovery plan.
+                                    </p>
+                                </div>
+
+                                {recommendations.length === 0 ? (
+                                    <p style={{ color: '#8993a5', fontSize: 13 }}>
+                                        No recommendations are available for this plan.
+                                    </p>
+                                ) : (
+                                    <div style={{ display: 'grid', gap: 12 }}>
+                                        {recommendations.map((recommendation) => {
+                                            const alreadyExists = actions.some(
+                                                (action) =>
+                                                    action.title.trim().toLowerCase() ===
+                                                    recommendation.title.trim().toLowerCase(),
+                                            )
+
+                                            const priorityColor =
+                                                recommendation.priority === 'critical' ? '#b42318' :
+                                                    recommendation.priority === 'high' ? '#d97706' :
+                                                        recommendation.priority === 'medium' ? '#3978ed' :
+                                                            '#64748b'
+
+                                            return (
+                                                <div
+                                                    key={recommendation.id}
+                                                    style={{
+                                                        padding: 15,
+                                                        border: '1px solid #e6ebf2',
+                                                        borderRadius: 10,
+                                                        background: '#fcfdff',
+                                                    }}
+                                                >
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        justifyContent: 'space-between',
+                                                        alignItems: 'flex-start',
+                                                        flexWrap: 'wrap',
+                                                        gap: 10,
+                                                    }}>
+                                                        <strong style={{
+                                                            color: '#253047',
+                                                            fontSize: 14,
+                                                        }}>
+                                                            {recommendation.title}
+                                                        </strong>
+
+                                                        <span style={{
+                                                            padding: '4px 9px',
+                                                            borderRadius: 20,
+                                                            background: `${priorityColor}15`,
+                                                            color: priorityColor,
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                            textTransform: 'uppercase',
+                                                        }}>
+                                                            {recommendation.priority}
+                                                        </span>
+                                                    </div>
+
+                                                    <p style={{
+                                                        margin: '10px 0',
+                                                        color: '#475467',
+                                                        fontSize: 12,
+                                                        lineHeight: 1.7,
+                                                    }}>
+                                                        {recommendation.description}
+                                                    </p>
+
+                                                    <div style={{
+                                                        padding: 11,
+                                                        background: '#f1f5f9',
+                                                        borderRadius: 7,
+                                                        marginBottom: 9,
+                                                    }}>
+                                                        <p style={{
+                                                            margin: 0,
+                                                            color: '#344054',
+                                                            fontSize: 11,
+                                                            lineHeight: 1.7,
+                                                        }}>
+                                                            <strong>Why recommended:</strong>{' '}
+                                                            {recommendation.reason}
+                                                        </p>
+
+                                                        <p style={{
+                                                            margin: '6px 0 0',
+                                                            color: '#475467',
+                                                            fontSize: 11,
+                                                            lineHeight: 1.7,
+                                                        }}>
+                                                            <strong>Simulation evidence:</strong>{' '}
+                                                            {recommendation.evidence}
+                                                        </p>
+                                                    </div>
+
+                                                    <p style={{
+                                                        margin: '0 0 12px',
+                                                        color: '#8a641b',
+                                                        fontSize: 11,
+                                                        lineHeight: 1.7,
+                                                    }}>
+                                                        <strong>Verify before acting:</strong>{' '}
+                                                        {recommendation.confirmation}
+                                                    </p>
+
+                                                    {canCreateOrSubmit && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                alreadyExists ||
+                                                                addingRecommendationId !== null
+                                                            }
+                                                            onClick={() => {
+                                                                void addRecommendedAction(recommendation)
+                                                            }}
+                                                            style={{
+                                                                ...buttonStyle,
+                                                                fontSize: 11,
+                                                                padding: '8px 12px',
+                                                                opacity: alreadyExists ||
+                                                                    addingRecommendationId !== null
+                                                                    ? 0.55 : 1,
+                                                                cursor: alreadyExists ||
+                                                                    addingRecommendationId !== null
+                                                                    ? 'not-allowed' : 'pointer',
+                                                            }}
+                                                        >
+                                                            {addingRecommendationId === recommendation.id
+                                                                ? 'Adding...'
+                                                                : alreadyExists
+                                                                    ? 'Already added'
+                                                                    : 'Add to plan'}
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
 
                             {/* RECOVERY ACTIONS */}
                             <div style={cardStyle}>
