@@ -14,6 +14,7 @@ import {
     Package,
     Boxes,
     Route,
+    Download,
     type LucideIcon,
 } from 'lucide-react'
 import { supabase } from './lib/supabase'
@@ -46,53 +47,52 @@ const importOptions: {
     headers: string[]
     icon: LucideIcon
 }[] = [
-        {
-            value: 'suppliers',
-            label: 'Suppliers',
-            description: 'Supplier names, codes, locations and lead times.',
-            headers: ['name', 'code', 'country', 'region', 'city', 'lead_time_days', 'status'],
-            icon: Truck,
-        },
-        {
-            value: 'facilities',
-            label: 'Facilities',
-            description: 'Warehouses, factories and other operating locations.',
-            headers: ['name', 'code', 'facility_type', 'country', 'region', 'city', 'latitude', 'longitude', 'status'],
-            icon: Building2,
-        },
-        {
-            value: 'materials',
-            label: 'Materials',
-            description: 'Materials, SKUs, units and categories.',
-            headers: ['name', 'sku', 'unit', 'category', 'status'],
-            icon: Package,
-        },
-        {
-            value: 'inventory',
-            label: 'Inventory',
-            description: 'Stock quantities linked to facility codes and material SKUs.',
-            headers: ['facility_code', 'material_sku', 'on_hand', 'reserved', 'as_of'],
-            icon: Boxes,
-        },
-        {
-            value: 'routes',
-            label: 'Routes',
-            description: 'Transport routes linked to facility codes.',
-            headers: [
-                'name',
-                'code',
-                'origin_facility_code',
-                'destination_facility_code',
-                'transport_mode',
-                'lead_time_hours',
-                'cost_estimate',
-                'currency',
-                'status',
-            ],
-            icon: Route,
-        },
-    ]
-
+    {
+        value: 'suppliers',
+        label: 'Suppliers',
+        description: 'Supplier names, codes, locations and lead times.',
+        headers: ['name', 'code', 'country', 'region', 'city', 'lead_time_days', 'status'],
+        icon: Truck,
+    },
+    {
+        value: 'facilities',
+        label: 'Facilities',
+        description: 'Warehouses, factories and other operating locations.',
+        headers: ['name', 'code', 'facility_type', 'country', 'region', 'city', 'latitude', 'longitude', 'status'],
+        icon: Building2,
+    },
+    {
+        value: 'materials',
+        label: 'Materials',
+        description: 'Materials, SKUs, units and categories.',
+        headers: ['name', 'sku', 'unit', 'category', 'status'],
+        icon: Package,
+    },
+    {
+        value: 'inventory',
+        label: 'Inventory',
+        description: 'Stock quantities linked to facility codes and material SKUs.',
+        headers: ['facility_code', 'material_sku', 'on_hand', 'reserved', 'as_of'],
+        icon: Boxes,
+    },
+    {
+        value: 'routes',
+        label: 'Routes',
+        description: 'Transport routes linked to facility codes.',
+        headers: [
+            'name',
+            'code',
+            'origin_facility_code',
+            'destination_facility_code',
+            'transport_mode',
+            'lead_time_hours',
+            'cost_estimate',
+            'currency',
+            'status',
+        ],
+        icon: Route,
+    },
+]
 
 function parseCsv(content: string): string[][] {
     const text = content.replace(/^\uFEFF/, '')
@@ -177,6 +177,14 @@ function parseCsv(content: string): string[][] {
     return rows
 }
 
+function csvCell(value: string): string {
+    // Prevent spreadsheet formula injection in downloaded reports.
+    const safeValue = /^[\s]*[=+\-@]/.test(value)
+        ? `'${value}`
+        : value
+
+    return `"${safeValue.replace(/"/g, '""')}"`
+}
 
 function numberValue(value: string, field: string, rowNumber: number): number | null {
     if (!value.trim()) return null
@@ -209,6 +217,46 @@ function statusValue(row: CsvRow): string {
     return status
 }
 
+function findDuplicateRows(
+    rows: CsvRow[],
+    type: ImportType,
+): ImportFailure[] {
+    const uniqueField: Partial<Record<ImportType, string>> = {
+        suppliers: 'code',
+        facilities: 'code',
+        materials: 'sku',
+        routes: 'code',
+    }
+
+    const field = uniqueField[type]
+
+    // Inventory has a composite unique constraint handled by the database.
+    if (!field) return []
+
+    const seen = new Map<string, number>()
+    const duplicates: ImportFailure[] = []
+
+    rows.forEach((row, index) => {
+        const value = row[field]?.trim()
+
+        // Empty identifiers are allowed by the database.
+        if (!value) return
+
+        const existingRow = seen.get(value)
+
+        if (existingRow !== undefined) {
+            duplicates.push({
+                row: index + 2,
+                message: `Duplicate ${field} "${value}". It first appears in CSV row ${existingRow}.`,
+            })
+        } else {
+            seen.set(value, index + 2)
+        }
+    })
+
+    return duplicates
+}
+
 function formatDate(value: string): string {
     return new Date(value).toLocaleString(undefined, {
         dateStyle: 'medium',
@@ -222,6 +270,7 @@ export default function DataImports() {
     const [type, setType] = useState<ImportType>('suppliers')
     const [fileName, setFileName] = useState('')
     const [rows, setRows] = useState<CsvRow[]>([])
+    const [duplicateRows, setDuplicateRows] = useState<ImportFailure[]>([])
     const [headers, setHeaders] = useState<string[]>([])
     const [fileError, setFileError] = useState('')
     const [importing, setImporting] = useState(false)
@@ -266,6 +315,7 @@ export default function DataImports() {
     }, [loadHistory])
 
     function clearFile() {
+        setDuplicateRows([])
         setFileName('')
         setRows([])
         setHeaders([])
@@ -345,6 +395,7 @@ export default function DataImports() {
             setFileName(file.name)
             setHeaders(fileHeaders)
             setRows(dataRows)
+            setDuplicateRows(findDuplicateRows(dataRows, type))
         } catch (error) {
             setFileError(error instanceof Error ? error.message : 'Could not read this CSV file.')
         }
@@ -486,6 +537,47 @@ export default function DataImports() {
         }
     }
 
+    function downloadErrorReport() {
+        if (!result || result.failed.length === 0) return
+
+        const reportHeaders = ['csv_row', 'error', ...headers]
+
+        const reportRows = result.failed.map(failure => {
+            const originalRow = rows[failure.row - 2]
+
+            return [
+                String(failure.row),
+                failure.message,
+                ...headers.map(header => originalRow?.[header] ?? ''),
+            ]
+        })
+
+        const csvContent = [
+            reportHeaders.map(csvCell).join(','),
+            ...reportRows.map(row => row.map(csvCell).join(',')),
+        ].join('\r\n')
+
+        const blob = new Blob(
+            ['\uFEFF', csvContent],
+            { type: 'text/csv;charset=utf-8;' },
+        )
+
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        const safeFileName = fileName
+            .replace(/\.csv$/i, '')
+            .replace(/[^a-z0-9_-]+/gi, '_')
+            .replace(/^_+|_+$/g, '') || 'import'
+
+        link.href = url
+        link.download = `${safeFileName}-errors.csv`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+
     async function startImport() {
         if (!canImport || !rows.length || importing) return
 
@@ -494,7 +586,10 @@ export default function DataImports() {
         setFileError('')
 
         let inserted = 0
-        const failed: ImportFailure[] = []
+        const failed: ImportFailure[] = [...duplicateRows]
+        const duplicateRowNumbers = new Set(
+            duplicateRows.map(duplicate => duplicate.row),
+        )
 
         try {
             const facilityMap = new Map<string, string>()
@@ -527,6 +622,10 @@ export default function DataImports() {
             }
 
             for (let index = 0; index < rows.length; index++) {
+                if (duplicateRowNumbers.has(index + 2)) {
+                    continue
+                }
+
                 try {
                     const payload = await buildPayload(
                         rows[index],
@@ -741,6 +840,27 @@ export default function DataImports() {
                         Duplicate codes and invalid references will be rejected.
                     </p>
 
+                    {duplicateRows.length > 0 && (
+                        <div className="data-imports-alert">
+                            <strong>
+                                {duplicateRows.length} duplicate identifier
+                                {duplicateRows.length === 1 ? '' : 's'} detected
+                            </strong>
+                            <p>
+                                These rows share a supplier code, facility code,
+                                material SKU or route code with an earlier row.
+                            </p>
+                            <div className="data-imports-failures">
+                                {duplicateRows.map((duplicate, index) => (
+                                    <div key={`${duplicate.row}-${index}`}>
+                                        <strong>CSV row {duplicate.row}:</strong>{' '}
+                                        {duplicate.message}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
                     <button
                         type="button"
                         className="data-imports-submit"
@@ -764,6 +884,7 @@ export default function DataImports() {
                             <p className="data-imports-error">
                                 {result.failed.length} records could not be imported:
                             </p>
+
                             <div className="data-imports-failures">
                                 {result.failed.map((failure, index) => (
                                     <div key={`${failure.row}-${index}`}>
@@ -771,6 +892,15 @@ export default function DataImports() {
                                     </div>
                                 ))}
                             </div>
+
+                            <button
+                                type="button"
+                                className="data-imports-clear"
+                                onClick={downloadErrorReport}
+                            >
+                                <Download size={15} />
+                                Download error report
+                            </button>
                         </>
                     )}
 
