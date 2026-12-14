@@ -186,12 +186,12 @@ function csvCell(value: string): string {
     return `"${safeValue.replace(/"/g, '""')}"`
 }
 
-function numberValue(value: string, field: string, rowNumber: number): number | null {
+function numberValue(value: string, field: string): number | null {
     if (!value.trim()) return null
 
     const parsed = Number(value)
     if (!Number.isFinite(parsed)) {
-        throw new Error(`Row ${rowNumber}: ${field} must be a valid number.`)
+        throw new Error(`${field} must be a valid number.`)
     }
 
     return parsed
@@ -202,9 +202,9 @@ function optionalText(row: CsvRow, field: string): string | undefined {
     return value ? value : undefined
 }
 
-function requiredText(row: CsvRow, field: string, rowNumber: number): string {
+function requiredText(row: CsvRow, field: string): string {
     const value = row[field]?.trim()
-    if (!value) throw new Error(`Row ${rowNumber}: ${field} is required.`)
+    if (!value) throw new Error(`${field} is required.`)
     return value
 }
 
@@ -403,21 +403,20 @@ export default function DataImports() {
 
     async function buildPayload(
         row: CsvRow,
-        rowNumber: number,
         facilityMap: Map<string, string>,
         materialMap: Map<string, string>,
     ): Promise<Record<string, unknown>> {
         const organization_id = workspace.id
 
         if (type === 'suppliers') {
-            const leadTime = numberValue(row.lead_time_days, 'lead_time_days', rowNumber)
+            const leadTime = numberValue(row.lead_time_days, 'lead_time_days')
             if (leadTime !== null && leadTime < 0) {
-                throw new Error(`Row ${rowNumber}: lead_time_days cannot be negative.`)
+                throw new Error(`lead_time_days cannot be negative.`)
             }
 
             return {
                 organization_id,
-                name: requiredText(row, 'name', rowNumber),
+                name: requiredText(row, 'name'),
                 code: optionalText(row, 'code') ?? null,
                 country: optionalText(row, 'country') ?? null,
                 region: optionalText(row, 'region') ?? null,
@@ -428,21 +427,21 @@ export default function DataImports() {
         }
 
         if (type === 'facilities') {
-            const latitude = numberValue(row.latitude, 'latitude', rowNumber)
-            const longitude = numberValue(row.longitude, 'longitude', rowNumber)
+            const latitude = numberValue(row.latitude, 'latitude')
+            const longitude = numberValue(row.longitude, 'longitude')
 
             if (latitude !== null && (latitude < -90 || latitude > 90)) {
-                throw new Error(`Row ${rowNumber}: latitude must be between -90 and 90.`)
+                throw new Error(`latitude must be between -90 and 90.`)
             }
             if (longitude !== null && (longitude < -180 || longitude > 180)) {
-                throw new Error(`Row ${rowNumber}: longitude must be between -180 and 180.`)
+                throw new Error(`longitude must be between -180 and 180.`)
             }
 
             return {
                 organization_id,
-                name: requiredText(row, 'name', rowNumber),
+                name: requiredText(row, 'name'),
                 code: optionalText(row, 'code') ?? null,
-                facility_type: requiredText(row, 'facility_type', rowNumber),
+                facility_type: requiredText(row, 'facility_type'),
                 country: optionalText(row, 'country') ?? null,
                 region: optionalText(row, 'region') ?? null,
                 city: optionalText(row, 'city') ?? null,
@@ -455,40 +454,40 @@ export default function DataImports() {
         if (type === 'materials') {
             return {
                 organization_id,
-                name: requiredText(row, 'name', rowNumber),
+                name: requiredText(row, 'name'),
                 sku: optionalText(row, 'sku') ?? null,
-                unit: requiredText(row, 'unit', rowNumber),
+                unit: requiredText(row, 'unit'),
                 category: optionalText(row, 'category') ?? null,
                 status: statusValue(row),
             }
         }
 
         if (type === 'inventory') {
-            const facilityCode = requiredText(row, 'facility_code', rowNumber)
-            const materialSku = requiredText(row, 'material_sku', rowNumber)
+            const facilityCode = requiredText(row, 'facility_code')
+            const materialSku = requiredText(row, 'material_sku')
             const facilityId = facilityMap.get(facilityCode)
             const materialId = materialMap.get(materialSku)
 
             if (!facilityId) {
-                throw new Error(`Row ${rowNumber}: facility code "${facilityCode}" was not found in this workspace.`)
+                throw new Error(`facility code "${facilityCode}" was not found in this workspace.`)
             }
             if (!materialId) {
-                throw new Error(`Row ${rowNumber}: material SKU "${materialSku}" was not found in this workspace.`)
+                throw new Error(`material SKU "${materialSku}" was not found in this workspace.`)
             }
 
-            const onHand = numberValue(row.on_hand, 'on_hand', rowNumber)
-            const reserved = numberValue(row.reserved, 'reserved', rowNumber)
+            const onHand = numberValue(row.on_hand, 'on_hand')
+            const reserved = numberValue(row.reserved, 'reserved')
 
             if (onHand === null || onHand < 0) {
-                throw new Error(`Row ${rowNumber}: on_hand must be zero or greater.`)
+                throw new Error(`on_hand must be zero or greater.`)
             }
             if (reserved === null || reserved < 0 || reserved > onHand) {
-                throw new Error(`Row ${rowNumber}: reserved must be between zero and on_hand.`)
+                throw new Error(`reserved must be between zero and on_hand.`)
             }
 
             const asOf = optionalText(row, 'as_of')
             if (asOf && Number.isNaN(Date.parse(asOf))) {
-                throw new Error(`Row ${rowNumber}: as_of must be a valid date or timestamp.`)
+                throw new Error(`as_of must be a valid date or timestamp.`)
             }
 
             return {
@@ -507,25 +506,25 @@ export default function DataImports() {
         const destinationId = destinationCode ? facilityMap.get(destinationCode) : null
 
         if (originCode && !originId) {
-            throw new Error(`Row ${rowNumber}: origin facility "${originCode}" was not found in this workspace.`)
+            throw new Error(`origin facility "${originCode}" was not found in this workspace.`)
         }
         if (destinationCode && !destinationId) {
-            throw new Error(`Row ${rowNumber}: destination facility "${destinationCode}" was not found in this workspace.`)
+            throw new Error(`destination facility "${destinationCode}" was not found in this workspace.`)
         }
 
-        const leadTime = numberValue(row.lead_time_hours, 'lead_time_hours', rowNumber)
-        const cost = numberValue(row.cost_estimate, 'cost_estimate', rowNumber)
+        const leadTime = numberValue(row.lead_time_hours, 'lead_time_hours')
+        const cost = numberValue(row.cost_estimate, 'cost_estimate')
 
         if (leadTime !== null && leadTime < 0) {
-            throw new Error(`Row ${rowNumber}: lead_time_hours cannot be negative.`)
+            throw new Error(`lead_time_hours cannot be negative.`)
         }
         if (cost !== null && cost < 0) {
-            throw new Error(`Row ${rowNumber}: cost_estimate cannot be negative.`)
+            throw new Error(`cost_estimate cannot be negative.`)
         }
 
         return {
             organization_id,
-            name: requiredText(row, 'name', rowNumber),
+            name: requiredText(row, 'name'),
             code: optionalText(row, 'code') ?? null,
             origin_facility_id: originId,
             destination_facility_id: destinationId,
@@ -629,7 +628,6 @@ export default function DataImports() {
                 try {
                     const payload = await buildPayload(
                         rows[index],
-                        index + 2,
                         facilityMap,
                         materialMap,
                     )
