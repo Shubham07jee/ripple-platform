@@ -1,3 +1,4 @@
+
 import { generateRecoveryRecommendations } from './recoveryRecommendations'
 import { useCallback, useEffect, useState } from 'react'
 import {
@@ -21,7 +22,6 @@ import {
 
 import { useRippleAuth } from './auth/AuthContext'
 import { supabase } from './lib/supabase'
-
 
 type ApprovalStatus = 'draft' | 'pending' | 'approved' | 'rejected'
 
@@ -70,8 +70,6 @@ type RecoveryPlan = {
 }
 
 type ActionPriority = 'low' | 'medium' | 'high' | 'critical'
-
-// These values must match the recovery_actions_status_check constraint.
 type ActionStatus = 'pending' | 'in_progress' | 'blocked' | 'completed'
 
 type RecoveryAction = {
@@ -88,6 +86,16 @@ type RecoveryAction = {
     created_by: string
     created_at: string
     updated_at: string
+}
+
+type WorkspaceMember = {
+    membership_id: string
+    user_id: string
+    display_name: string
+    email: string | null
+    role: string
+    is_active: boolean
+    created_at: string
 }
 
 type ActionForm = {
@@ -151,7 +159,6 @@ const formatDate = (value: string) =>
 
 const formatDateOnly = (value: string | null) => {
     if (!value) return 'No deadline'
-
     return new Date(`${value}T00:00:00`).toLocaleDateString(undefined, {
         dateStyle: 'medium',
     })
@@ -164,27 +171,17 @@ const formatLabel = (value: string) =>
         .replace(/\b\w/g, (letter) => letter.toUpperCase())
 
 const formatReadableValue = (value: unknown): string => {
-    if (value === null || value === undefined || value === '') {
-        return 'Not recorded'
-    }
-
-    if (typeof value === 'boolean') {
-        return value ? 'Yes' : 'No'
-    }
-
-    if (typeof value === 'number') {
-        return value.toLocaleString()
-    }
+    if (value === null || value === undefined || value === '') return 'Not recorded'
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+    if (typeof value === 'number') return value.toLocaleString()
 
     if (typeof value === 'string') {
-        // Format ISO date/time strings for easier reading.
         if (
             /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) &&
             !Number.isNaN(Date.parse(value))
         ) {
             return new Date(value).toLocaleString()
         }
-
         return value.replace(/_/g, ' ')
     }
 
@@ -238,10 +235,13 @@ export default function RecoveryPlans() {
     const [addingRecommendationId, setAddingRecommendationId] = useState<string | null>(null)
     const { workspace, user, role } = useRippleAuth()
 
-
     const [plans, setPlans] = useState<RecoveryPlan[]>([])
     const [actions, setActions] = useState<RecoveryAction[]>([])
     const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null)
+
+    const [members, setMembers] = useState<WorkspaceMember[]>([])
+    const [membersLoading, setMembersLoading] = useState(false)
+    const [membersError, setMembersError] = useState('')
 
     const [loading, setLoading] = useState(true)
     const [actionsLoading, setActionsLoading] = useState(false)
@@ -253,11 +253,67 @@ export default function RecoveryPlans() {
 
     const [showActionForm, setShowActionForm] = useState(false)
     const [editingActionId, setEditingActionId] = useState<string | null>(null)
-    const [actionForm, setActionForm] =
-        useState<ActionForm>(initialActionForm)
+    const [actionForm, setActionForm] = useState<ActionForm>(initialActionForm)
 
     const canCreateOrSubmit = ['owner', 'admin', 'analyst'].includes(role)
     const canApprove = ['owner', 'admin'].includes(role)
+
+
+    // Load active workspace members for the assignee dropdown.
+    useEffect(() => {
+        if (!workspace?.id) return
+
+        let cancelled = false
+
+        const fetchMembers = async () => {
+            try {
+                const result = await supabase.rpc('get_workspace_members', {
+                    p_organization_id: workspace.id,
+                })
+
+                if (result.error) {
+                    throw new Error(result.error.message)
+                }
+
+                const loadedMembers = (result.data ?? []) as WorkspaceMember[]
+
+                if (!cancelled) {
+                    setMembers(loadedMembers.filter((member) => member.is_active))
+                    setMembersError('')
+                }
+            } catch (e) {
+                if (!cancelled) {
+                    setMembersError(
+                        e instanceof Error
+                            ? e.message
+                            : 'Could not load workspace members.',
+                    )
+                }
+            } finally {
+                if (!cancelled) {
+                    setMembersLoading(false)
+                }
+            }
+        }
+
+        void fetchMembers()
+
+        return () => {
+            cancelled = true
+        }
+    }, [workspace?.id])
+
+
+
+    const getMemberLabel = (userId: string | null) => {
+        if (!userId) return 'Unassigned'
+
+        const member = members.find((item) => item.user_id === userId)
+
+        if (!member) return 'Previously assigned member'
+
+        return member.display_name || member.email || 'Workspace member'
+    }
 
     const loadPlans = useCallback(async (showLoading = true) => {
         if (!workspace?.id) {
@@ -279,20 +335,16 @@ export default function RecoveryPlans() {
 
             setError('')
             const loadedPlans = (result.data ?? []) as RecoveryPlan[]
-
             setPlans(loadedPlans)
 
             setSelectedPlanId((current) => {
                 if (current && loadedPlans.some((plan) => plan.id === current)) {
                     return current
                 }
-
                 return loadedPlans[0]?.id ?? null
             })
         } catch (e) {
-            setError(
-                e instanceof Error ? e.message : 'Could not load recovery plans.',
-            )
+            setError(e instanceof Error ? e.message : 'Could not load recovery plans.')
         } finally {
             setLoading(false)
         }
@@ -302,13 +354,11 @@ export default function RecoveryPlans() {
         void Promise.resolve().then(() => loadPlans(false))
     }, [loadPlans])
 
-    const selectedPlan =
-        plans.find((plan) => plan.id === selectedPlanId) ?? null
+    const selectedPlan = plans.find((plan) => plan.id === selectedPlanId) ?? null
 
     const recommendations = selectedPlan
         ? generateRecoveryRecommendations(selectedPlan.estimated_metrics)
         : []
-
 
     const loadActions = useCallback(async (showLoading = true) => {
         if (!workspace?.id || !selectedPlanId) {
@@ -327,18 +377,14 @@ export default function RecoveryPlans() {
                 .order('created_at', { ascending: false })
 
             if (result.error) throw new Error(result.error.message)
-
             setActions((result.data ?? []) as RecoveryAction[])
         } catch (e) {
-            setError(
-                e instanceof Error
-                    ? e.message
-                    : 'Could not load recovery actions.',
-            )
+            setError(e instanceof Error ? e.message : 'Could not load recovery actions.')
         } finally {
             setActionsLoading(false)
         }
     }, [workspace, selectedPlanId])
+
     useEffect(() => {
         void Promise.resolve().then(() => loadActions(false))
     }, [loadActions])
@@ -391,17 +437,11 @@ export default function RecoveryPlans() {
 
             if (result.error) throw new Error(result.error.message)
 
-            setActions((current) => [
-                result.data as RecoveryAction,
-                ...current,
-            ])
-
+            setActions((current) => [result.data as RecoveryAction, ...current])
             setNotice(`"${recommendation.title}" added to recovery actions.`)
         } catch (e) {
             setError(
-                e instanceof Error
-                    ? e.message
-                    : 'Could not add the recommended recovery action.',
+                e instanceof Error ? e.message : 'Could not add the recommended recovery action.',
             )
         } finally {
             setAddingRecommendationId(null)
@@ -416,7 +456,6 @@ export default function RecoveryPlans() {
 
     const startEditingAction = (action: RecoveryAction) => {
         setEditingActionId(action.id)
-
         setActionForm({
             title: action.title,
             description: action.description ?? '',
@@ -425,7 +464,6 @@ export default function RecoveryPlans() {
             assigned_to: action.assigned_to ?? '',
             due_date: action.due_date ?? '',
         })
-
         setShowActionForm(true)
         setError('')
         setNotice('')
@@ -447,14 +485,31 @@ export default function RecoveryPlans() {
             return
         }
 
-        if (actionForm.assigned_to.trim()) {
-            const uuidPattern =
-                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        const existingAction = editingActionId
+            ? actions.find((action) => action.id === editingActionId)
+            : null
 
-            if (!uuidPattern.test(actionForm.assigned_to.trim())) {
-                setError('Assigned user must be a valid user UUID.')
-                return
-            }
+        const selectedAssignee = actionForm.assigned_to.trim()
+        const existingAssignee = existingAction?.assigned_to ?? ''
+
+        // Permit an existing assignment to remain even if that member is no longer active.
+        if (
+            selectedAssignee &&
+            selectedAssignee !== existingAssignee &&
+            !members.some((member) => member.user_id === selectedAssignee)
+        ) {
+            setError('Please select an active member of this workspace.')
+            return
+        }
+
+        if (membersLoading) {
+            setError('Please wait until workspace members have loaded.')
+            return
+        }
+
+        if (membersError && selectedAssignee && selectedAssignee !== existingAssignee) {
+            setError('Workspace members could not be loaded. Please try refreshing.')
+            return
         }
 
         setProcessing(true)
@@ -462,20 +517,13 @@ export default function RecoveryPlans() {
         setNotice('')
 
         try {
-            const existingAction = editingActionId
-                ? actions.find((action) => action.id === editingActionId)
-                : null
-
             const payload = {
                 title: actionForm.title.trim(),
                 description: actionForm.description.trim(),
                 priority: actionForm.priority,
                 status: actionForm.status,
-                assigned_to: actionForm.assigned_to.trim() || null,
+                assigned_to: selectedAssignee || null,
                 due_date: actionForm.due_date || null,
-
-                // The database requires completed_at when status is completed.
-                // It must be null for every other status.
                 completed_at:
                     actionForm.status === 'completed'
                         ? existingAction?.completed_at ?? new Date().toISOString()
@@ -491,7 +539,6 @@ export default function RecoveryPlans() {
                     .eq('recovery_plan_id', selectedPlan.id)
 
                 if (result.error) throw new Error(result.error.message)
-
                 setNotice('Recovery action updated successfully.')
             } else {
                 const result = await supabase.from('recovery_actions').insert({
@@ -502,16 +549,13 @@ export default function RecoveryPlans() {
                 })
 
                 if (result.error) throw new Error(result.error.message)
-
                 setNotice('Recovery action created successfully.')
             }
 
             resetActionForm()
             await loadActions()
         } catch (e) {
-            setError(
-                e instanceof Error ? e.message : 'Could not save recovery action.',
-            )
+            setError(e instanceof Error ? e.message : 'Could not save recovery action.')
         } finally {
             setProcessing(false)
         }
@@ -523,7 +567,6 @@ export default function RecoveryPlans() {
         const confirmed = window.confirm(
             `Delete the recovery action "${action.title}"? This cannot be undone.`,
         )
-
         if (!confirmed) return
 
         setProcessing(true)
@@ -543,9 +586,7 @@ export default function RecoveryPlans() {
             setNotice('Recovery action deleted.')
             await loadActions()
         } catch (e) {
-            setError(
-                e instanceof Error ? e.message : 'Could not delete recovery action.',
-            )
+            setError(e instanceof Error ? e.message : 'Could not delete recovery action.')
         } finally {
             setProcessing(false)
         }
@@ -566,8 +607,6 @@ export default function RecoveryPlans() {
                 .from('recovery_actions')
                 .update({
                     status,
-
-                    // Keep completed_at consistent with the database CHECK constraint.
                     completed_at:
                         status === 'completed'
                             ? action.completed_at ?? new Date().toISOString()
@@ -581,9 +620,7 @@ export default function RecoveryPlans() {
             setNotice(`Action status changed to ${actionStatusLabels[status]}.`)
             await loadActions()
         } catch (e) {
-            setError(
-                e instanceof Error ? e.message : 'Could not update action status.',
-            )
+            setError(e instanceof Error ? e.message : 'Could not update action status.')
         } finally {
             setProcessing(false)
         }
@@ -625,14 +662,9 @@ export default function RecoveryPlans() {
 
             setNotice(message)
             setDecisionNote('')
-
             await loadPlans()
         } catch (e) {
-            setError(
-                e instanceof Error
-                    ? e.message
-                    : 'Could not update the recovery plan.',
-            )
+            setError(e instanceof Error ? e.message : 'Could not update the recovery plan.')
         } finally {
             setProcessing(false)
         }
@@ -643,9 +675,7 @@ export default function RecoveryPlans() {
     const networkCounts: NetworkCounts = summary.network_counts ?? {}
     const inventorySnapshot = summary.inventory_snapshot ?? {}
 
-    const completedActions = actions.filter(
-        (action) => action.status === 'completed',
-    ).length
+    const completedActions = actions.filter((action) => action.status === 'completed').length
 
     const actionProgress =
         actions.length > 0
@@ -654,37 +684,30 @@ export default function RecoveryPlans() {
 
     return (
         <div style={{ display: 'grid', gap: 20 }}>
-            {/* PAGE HEADER */}
-            <div
-                style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 12,
-                }}
-            >
+            <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 12,
+            }}>
                 <div>
-                    <div
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 9,
-                            marginBottom: 7,
-                            color: '#64748b',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            letterSpacing: '.06em',
-                        }}
-                    >
+                    <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        marginBottom: 7,
+                        color: '#64748b',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        letterSpacing: '.06em',
+                    }}>
                         <ShieldCheck size={16} />
                         RECOVERY MANAGEMENT
                     </div>
-
                     <h2 style={{ margin: 0, fontSize: 21, color: '#172033' }}>
                         Recovery plans
                     </h2>
-
                     <p style={{ margin: '7px 0 0', color: '#7b8495', fontSize: 13 }}>
                         Coordinate recovery actions, monitor execution and manage approval.
                     </p>
@@ -704,137 +727,100 @@ export default function RecoveryPlans() {
                 </button>
             </div>
 
-            {/* ERROR */}
             {error && (
-                <div
-                    role="alert"
-                    style={{
-                        ...cardStyle,
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 10,
-                        color: '#b42318',
-                        background: '#fff7f6',
-                        borderColor: '#f3d0cc',
-                        fontSize: 13,
-                    }}
-                >
+                <div role="alert" style={{
+                    ...cardStyle,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 10,
+                    color: '#b42318',
+                    background: '#fff7f6',
+                    borderColor: '#f3d0cc',
+                    fontSize: 13,
+                }}>
                     <AlertCircle size={17} />
                     <span>{error}</span>
                 </div>
             )}
 
-            {/* SUCCESS MESSAGE */}
             {notice && (
-                <div
-                    role="status"
-                    style={{
-                        ...cardStyle,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        color: '#16845b',
-                        background: '#f0fdf7',
-                        borderColor: '#c6ead8',
-                        fontSize: 13,
-                    }}
-                >
+                <div role="status" style={{
+                    ...cardStyle,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    color: '#16845b',
+                    background: '#f0fdf7',
+                    borderColor: '#c6ead8',
+                    fontSize: 13,
+                }}>
                     <CheckCircle2 size={17} />
                     {notice}
                 </div>
             )}
 
-            {/* PLAN STATISTICS */}
-            <div
-                style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                    gap: 12,
-                }}
-            >
-                {(
-                    [
-                        ['Total plans', plans.length, '#3978ed'],
-                        ['Draft', plans.filter((p) => p.approval_status === 'draft').length, '#64748b'],
-                        ['Pending review', plans.filter((p) => p.approval_status === 'pending').length, '#b7791f'],
-                        ['Approved', plans.filter((p) => p.approval_status === 'approved').length, '#16845b'],
-                    ] as const
-                ).map(([label, value, color]) => (
+            <div style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                gap: 12,
+            }}>
+                {([
+                    ['Total plans', plans.length, '#3978ed'],
+                    ['Draft', plans.filter((p) => p.approval_status === 'draft').length, '#64748b'],
+                    ['Pending review', plans.filter((p) => p.approval_status === 'pending').length, '#b7791f'],
+                    ['Approved', plans.filter((p) => p.approval_status === 'approved').length, '#16845b'],
+                ] as const).map(([label, value, color]) => (
                     <div key={label} style={cardStyle}>
                         <div style={{ color: '#7b8495', fontSize: 12 }}>{label}</div>
-                        <div
-                            style={{
-                                marginTop: 9,
-                                color,
-                                fontSize: 27,
-                                fontWeight: 700,
-                            }}
-                        >
+                        <div style={{
+                            marginTop: 9,
+                            color,
+                            fontSize: 27,
+                            fontWeight: 700,
+                        }}>
                             {value}
                         </div>
                     </div>
                 ))}
             </div>
 
-            {/* LOADING / EMPTY / PLAN CONTENT */}
             {loading ? (
                 <div style={{ ...cardStyle, textAlign: 'center', padding: 45 }}>
-                    <Loader2
-                        size={24}
-                        className="sim-spin"
-                        style={{ color: '#3978ed' }}
-                    />
-                    <p style={{ color: '#7b8495', fontSize: 13 }}>
-                        Loading recovery plans...
-                    </p>
+                    <Loader2 size={24} className="sim-spin" style={{ color: '#3978ed' }} />
+                    <p style={{ color: '#7b8495', fontSize: 13 }}>Loading recovery plans...</p>
                 </div>
             ) : plans.length === 0 ? (
-                <div
-                    style={{
-                        ...cardStyle,
-                        textAlign: 'center',
-                        padding: '48px 20px',
-                    }}
-                >
+                <div style={{ ...cardStyle, textAlign: 'center', padding: '48px 20px' }}>
                     <FileText size={30} style={{ color: '#3978ed' }} />
-
                     <h3 style={{ margin: '15px 0 0', color: '#253047', fontSize: 17 }}>
                         No recovery plans yet
                     </h3>
-
-                    <p
-                        style={{
-                            maxWidth: 430,
-                            margin: '9px auto 0',
-                            color: '#7b8495',
-                            fontSize: 13,
-                            lineHeight: 1.7,
-                        }}
-                    >
+                    <p style={{
+                        maxWidth: 430,
+                        margin: '9px auto 0',
+                        color: '#7b8495',
+                        fontSize: 13,
+                        lineHeight: 1.7,
+                    }}>
                         Complete a simulation, open its impact assessment, and select
                         Create Recovery Plan. Your new plan will appear here.
                     </p>
                 </div>
             ) : (
-                <div
-                    style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'minmax(260px, .85fr) minmax(0, 1.5fr)',
-                        alignItems: 'start',
-                        gap: 16,
-                    }}
-                >
-                    {/* PLAN LIST */}
+                <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(260px, .85fr) minmax(0, 1.5fr)',
+                    alignItems: 'start',
+                    gap: 16,
+                }}>
                     <section style={{ ...cardStyle, padding: 12 }}>
-                        <div
-                            style={{
-                                padding: '7px 8px 13px',
-                                color: '#64748b',
-                                fontSize: 11,
-                                fontWeight: 700,
-                                letterSpacing: '.06em',
-                            }}
-                        >
+                        <div style={{
+                            padding: '7px 8px 13px',
+                            color: '#64748b',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            letterSpacing: '.06em',
+                        }}>
                             ALL RECOVERY PLANS ({plans.length})
                         </div>
 
@@ -858,47 +844,37 @@ export default function RecoveryPlans() {
                                             textAlign: 'left',
                                             padding: 13,
                                             borderRadius: 10,
-                                            border: active
-                                                ? '1px solid #9dbaf3'
-                                                : '1px solid transparent',
+                                            border: active ? '1px solid #9dbaf3' : '1px solid transparent',
                                             background: active ? '#f2f6ff' : '#fff',
                                             cursor: 'pointer',
                                         }}
                                     >
-                                        <strong
-                                            style={{
-                                                display: 'block',
-                                                color: '#253047',
-                                                fontSize: 13,
-                                                lineHeight: 1.5,
-                                            }}
-                                        >
+                                        <strong style={{
+                                            display: 'block',
+                                            color: '#253047',
+                                            fontSize: 13,
+                                            lineHeight: 1.5,
+                                        }}>
                                             {plan.name}
                                         </strong>
-
-                                        <span
-                                            style={{
-                                                display: 'block',
-                                                marginTop: 6,
-                                                color: '#8993a5',
-                                                fontSize: 11,
-                                            }}
-                                        >
+                                        <span style={{
+                                            display: 'block',
+                                            marginTop: 6,
+                                            color: '#8993a5',
+                                            fontSize: 11,
+                                        }}>
                                             {formatDate(plan.created_at)}
                                         </span>
-
-                                        <span
-                                            style={{
-                                                display: 'inline-block',
-                                                marginTop: 9,
-                                                padding: '4px 8px',
-                                                borderRadius: 20,
-                                                background: `${statusColors[plan.approval_status]}15`,
-                                                color: statusColors[plan.approval_status],
-                                                fontSize: 11,
-                                                fontWeight: 700,
-                                            }}
-                                        >
+                                        <span style={{
+                                            display: 'inline-block',
+                                            marginTop: 9,
+                                            padding: '4px 8px',
+                                            borderRadius: 20,
+                                            background: `${statusColors[plan.approval_status]}15`,
+                                            color: statusColors[plan.approval_status],
+                                            fontSize: 11,
+                                            fontWeight: 700,
+                                        }}>
                                             {statusLabels[plan.approval_status]}
                                         </span>
                                     </button>
@@ -907,100 +883,68 @@ export default function RecoveryPlans() {
                         </div>
                     </section>
 
-                    {/* SELECTED PLAN */}
                     {selectedPlan && (
                         <section style={{ display: 'grid', gap: 14 }}>
-                            {/* PLAN DETAILS */}
                             <div style={cardStyle}>
-                                <div
-                                    style={{
-                                        display: 'flex',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'flex-start',
-                                        gap: 12,
-                                        flexWrap: 'wrap',
-                                    }}
-                                >
+                                <div style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'flex-start',
+                                    gap: 12,
+                                    flexWrap: 'wrap',
+                                }}>
                                     <div>
-                                        <div
-                                            style={{
-                                                color: '#64748b',
-                                                fontSize: 11,
-                                                fontWeight: 700,
-                                                letterSpacing: '.06em',
-                                            }}
-                                        >
+                                        <div style={{
+                                            color: '#64748b',
+                                            fontSize: 11,
+                                            fontWeight: 700,
+                                            letterSpacing: '.06em',
+                                        }}>
                                             PLAN DETAILS
                                         </div>
-
-                                        <h3
-                                            style={{
-                                                margin: '9px 0 7px',
-                                                color: '#172033',
-                                                fontSize: 19,
-                                            }}
-                                        >
+                                        <h3 style={{
+                                            margin: '9px 0 7px',
+                                            color: '#172033',
+                                            fontSize: 19,
+                                        }}>
                                             {selectedPlan.name}
                                         </h3>
-
-                                        <p
-                                            style={{
-                                                margin: 0,
-                                                color: '#8993a5',
-                                                fontSize: 12,
-                                            }}
-                                        >
+                                        <p style={{ margin: 0, color: '#8993a5', fontSize: 12 }}>
                                             Created {formatDate(selectedPlan.created_at)}
                                         </p>
                                     </div>
-
-                                    <span
-                                        style={{
-                                            padding: '7px 11px',
-                                            borderRadius: 20,
-                                            background: `${statusColors[selectedPlan.approval_status]}15`,
-                                            color: statusColors[selectedPlan.approval_status],
-                                            fontSize: 12,
-                                            fontWeight: 700,
-                                        }}
-                                    >
+                                    <span style={{
+                                        padding: '7px 11px',
+                                        borderRadius: 20,
+                                        background: `${statusColors[selectedPlan.approval_status]}15`,
+                                        color: statusColors[selectedPlan.approval_status],
+                                        fontSize: 12,
+                                        fontWeight: 700,
+                                    }}>
                                         {statusLabels[selectedPlan.approval_status]}
                                     </span>
                                 </div>
 
-                                <div
-                                    style={{
-                                        display: 'grid',
-                                        gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                                        gap: 12,
-                                        marginTop: 22,
-                                    }}
-                                >
-                                    <Info
-                                        label="Strategy"
-                                        value={formatLabel(selectedPlan.strategy)}
-                                    />
-                                    <Info
-                                        label="Feasibility"
-                                        value={formatLabel(selectedPlan.feasibility_status)}
-                                    />
-                                    <Info
-                                        label="Simulation"
-                                        value={summary.scenario_name ?? 'Linked simulation'}
-                                    />
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                                    gap: 12,
+                                    marginTop: 22,
+                                }}>
+                                    <Info label="Strategy" value={formatLabel(selectedPlan.strategy)} />
+                                    <Info label="Feasibility" value={formatLabel(selectedPlan.feasibility_status)} />
+                                    <Info label="Simulation" value={summary.scenario_name ?? 'Linked simulation'} />
                                 </div>
 
                                 <div style={{ marginTop: 20 }}>
                                     <h4 style={sectionTitle}>Affected asset</h4>
-                                    <div
-                                        style={{
-                                            padding: 13,
-                                            borderRadius: 9,
-                                            background: '#f7f9fc',
-                                            color: '#344054',
-                                            fontSize: 13,
-                                        }}
-                                    >
+                                    <div style={{
+                                        padding: 13,
+                                        borderRadius: 9,
+                                        background: '#f7f9fc',
+                                        color: '#344054',
+                                        fontSize: 13,
+                                    }}>
                                         <strong>{affectedAsset.name ?? 'Asset unavailable'}</strong>
                                         <div style={{ marginTop: 5, color: '#8993a5', fontSize: 11 }}>
                                             {affectedAsset.type ?? 'Unknown type'}
@@ -1010,7 +954,6 @@ export default function RecoveryPlans() {
                                 </div>
                             </div>
 
-                            {/* CONTEXT-AWARE RECOVERY RECOMMENDATIONS */}
                             <div style={cardStyle}>
                                 <div style={{ marginBottom: 17 }}>
                                     <h4 style={sectionTitle}>Recommended recovery actions</h4>
@@ -1046,15 +989,12 @@ export default function RecoveryPlans() {
                                                             '#64748b'
 
                                             return (
-                                                <div
-                                                    key={recommendation.id}
-                                                    style={{
-                                                        padding: 15,
-                                                        border: '1px solid #e6ebf2',
-                                                        borderRadius: 10,
-                                                        background: '#fcfdff',
-                                                    }}
-                                                >
+                                                <div key={recommendation.id} style={{
+                                                    padding: 15,
+                                                    border: '1px solid #e6ebf2',
+                                                    borderRadius: 10,
+                                                    background: '#fcfdff',
+                                                }}>
                                                     <div style={{
                                                         display: 'flex',
                                                         justifyContent: 'space-between',
@@ -1062,13 +1002,9 @@ export default function RecoveryPlans() {
                                                         flexWrap: 'wrap',
                                                         gap: 10,
                                                     }}>
-                                                        <strong style={{
-                                                            color: '#253047',
-                                                            fontSize: 14,
-                                                        }}>
+                                                        <strong style={{ color: '#253047', fontSize: 14 }}>
                                                             {recommendation.title}
                                                         </strong>
-
                                                         <span style={{
                                                             padding: '4px 9px',
                                                             borderRadius: 20,
@@ -1103,18 +1039,15 @@ export default function RecoveryPlans() {
                                                             fontSize: 11,
                                                             lineHeight: 1.7,
                                                         }}>
-                                                            <strong>Why recommended:</strong>{' '}
-                                                            {recommendation.reason}
+                                                            <strong>Why recommended:</strong> {recommendation.reason}
                                                         </p>
-
                                                         <p style={{
                                                             margin: '6px 0 0',
                                                             color: '#475467',
                                                             fontSize: 11,
                                                             lineHeight: 1.7,
                                                         }}>
-                                                            <strong>Simulation evidence:</strong>{' '}
-                                                            {recommendation.evidence}
+                                                            <strong>Simulation evidence:</strong> {recommendation.evidence}
                                                         </p>
                                                     </div>
 
@@ -1124,37 +1057,25 @@ export default function RecoveryPlans() {
                                                         fontSize: 11,
                                                         lineHeight: 1.7,
                                                     }}>
-                                                        <strong>Verify before acting:</strong>{' '}
-                                                        {recommendation.confirmation}
+                                                        <strong>Verify before acting:</strong> {recommendation.confirmation}
                                                     </p>
 
                                                     {canCreateOrSubmit && (
                                                         <button
                                                             type="button"
-                                                            disabled={
-                                                                alreadyExists ||
-                                                                addingRecommendationId !== null
-                                                            }
-                                                            onClick={() => {
-                                                                void addRecommendedAction(recommendation)
-                                                            }}
+                                                            disabled={alreadyExists || addingRecommendationId !== null}
+                                                            onClick={() => void addRecommendedAction(recommendation)}
                                                             style={{
                                                                 ...buttonStyle,
                                                                 fontSize: 11,
                                                                 padding: '8px 12px',
-                                                                opacity: alreadyExists ||
-                                                                    addingRecommendationId !== null
-                                                                    ? 0.55 : 1,
-                                                                cursor: alreadyExists ||
-                                                                    addingRecommendationId !== null
-                                                                    ? 'not-allowed' : 'pointer',
+                                                                opacity: alreadyExists || addingRecommendationId !== null ? 0.55 : 1,
+                                                                cursor: alreadyExists || addingRecommendationId !== null ? 'not-allowed' : 'pointer',
                                                             }}
                                                         >
                                                             {addingRecommendationId === recommendation.id
                                                                 ? 'Adding...'
-                                                                : alreadyExists
-                                                                    ? 'Already added'
-                                                                    : 'Add to plan'}
+                                                                : alreadyExists ? 'Already added' : 'Add to plan'}
                                                         </button>
                                                     )}
                                                 </div>
@@ -1164,51 +1085,39 @@ export default function RecoveryPlans() {
                                 )}
                             </div>
 
-
-                            {/* RECOVERY ACTIONS */}
                             <div style={cardStyle}>
-                                <div
-                                    style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        flexWrap: 'wrap',
-                                        gap: 12,
-                                    }}
-                                >
+                                <div style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    flexWrap: 'wrap',
+                                    gap: 12,
+                                }}>
                                     <div>
-                                        <div
-                                            style={{
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                gap: 8,
-                                                color: '#64748b',
-                                                fontSize: 11,
-                                                fontWeight: 700,
-                                                letterSpacing: '.06em',
-                                            }}
-                                        >
+                                        <div style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: 8,
+                                            color: '#64748b',
+                                            fontSize: 11,
+                                            fontWeight: 700,
+                                            letterSpacing: '.06em',
+                                        }}>
                                             <ClipboardList size={15} />
                                             EXECUTION MANAGEMENT
                                         </div>
-
-                                        <h4
-                                            style={{
-                                                margin: '8px 0 0',
-                                                color: '#253047',
-                                                fontSize: 16,
-                                            }}
-                                        >
+                                        <h4 style={{
+                                            margin: '8px 0 0',
+                                            color: '#253047',
+                                            fontSize: 16,
+                                        }}>
                                             Recovery actions
                                         </h4>
-
-                                        <p
-                                            style={{
-                                                margin: '5px 0 0',
-                                                color: '#8993a5',
-                                                fontSize: 12,
-                                            }}
-                                        >
+                                        <p style={{
+                                            margin: '5px 0 0',
+                                            color: '#8993a5',
+                                            fontSize: 12,
+                                        }}>
                                             Define and track the work required to respond to this disruption.
                                         </p>
                                     </div>
@@ -1236,15 +1145,12 @@ export default function RecoveryPlans() {
                                     )}
                                 </div>
 
-                                {/* ACTION STATISTICS */}
-                                <div
-                                    style={{
-                                        display: 'grid',
-                                        gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
-                                        gap: 10,
-                                        marginTop: 20,
-                                    }}
-                                >
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
+                                    gap: 10,
+                                    marginTop: 20,
+                                }}>
                                     <Info label="Total actions" value={actions.length} />
                                     <Info label="Not started" value={actions.filter((a) => a.status === 'pending').length} />
                                     <Info label="In progress" value={actions.filter((a) => a.status === 'in_progress').length} />
@@ -1252,62 +1158,48 @@ export default function RecoveryPlans() {
                                     <Info label="Completed" value={completedActions} />
                                 </div>
 
-                                {/* COMPLETION BAR */}
                                 <div style={{ marginTop: 17 }}>
-                                    <div
-                                        style={{
-                                            display: 'flex',
-                                            justifyContent: 'space-between',
-                                            color: '#667085',
-                                            fontSize: 12,
-                                            marginBottom: 8,
-                                        }}
-                                    >
+                                    <div style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        color: '#667085',
+                                        fontSize: 12,
+                                        marginBottom: 8,
+                                    }}>
                                         <strong>Action completion</strong>
                                         <strong>{actionProgress}%</strong>
                                     </div>
-
-                                    <div
-                                        style={{
-                                            height: 8,
+                                    <div style={{
+                                        height: 8,
+                                        borderRadius: 20,
+                                        background: '#edf1f6',
+                                        overflow: 'hidden',
+                                    }}>
+                                        <div style={{
+                                            width: `${actionProgress}%`,
+                                            height: '100%',
                                             borderRadius: 20,
-                                            background: '#edf1f6',
-                                            overflow: 'hidden',
-                                        }}
-                                    >
-                                        <div
-                                            style={{
-                                                width: `${actionProgress}%`,
-                                                height: '100%',
-                                                borderRadius: 20,
-                                                background: '#16845b',
-                                                transition: 'width .2s ease',
-                                            }}
-                                        />
+                                            background: '#16845b',
+                                            transition: 'width .2s ease',
+                                        }} />
                                     </div>
-
-                                    <p
-                                        style={{
-                                            margin: '7px 0 0',
-                                            color: '#8993a5',
-                                            fontSize: 11,
-                                        }}
-                                    >
+                                    <p style={{
+                                        margin: '7px 0 0',
+                                        color: '#8993a5',
+                                        fontSize: 11,
+                                    }}>
                                         Based on completed actions only. This is not a prediction of operational recovery.
                                     </p>
                                 </div>
 
-                                {/* CREATE / EDIT FORM */}
                                 {showActionForm && (
-                                    <div
-                                        style={{
-                                            marginTop: 20,
-                                            padding: 16,
-                                            border: '1px solid #dce5f2',
-                                            borderRadius: 11,
-                                            background: '#f9fbff',
-                                        }}
-                                    >
+                                    <div style={{
+                                        marginTop: 20,
+                                        padding: 16,
+                                        border: '1px solid #dce5f2',
+                                        borderRadius: 11,
+                                        background: '#f9fbff',
+                                    }}>
                                         <h4 style={{ ...sectionTitle, marginBottom: 16 }}>
                                             {editingActionId ? 'Edit recovery action' : 'New recovery action'}
                                         </h4>
@@ -1321,12 +1213,10 @@ export default function RecoveryPlans() {
                                                     id="action-title"
                                                     style={inputStyle}
                                                     value={actionForm.title}
-                                                    onChange={(event) =>
-                                                        setActionForm((current) => ({
-                                                            ...current,
-                                                            title: event.target.value,
-                                                        }))
-                                                    }
+                                                    onChange={(event) => setActionForm((current) => ({
+                                                        ...current,
+                                                        title: event.target.value,
+                                                    }))}
                                                     placeholder="e.g. Identify an alternate copper wire supplier"
                                                     maxLength={200}
                                                 />
@@ -1341,37 +1231,29 @@ export default function RecoveryPlans() {
                                                     style={{ ...inputStyle, resize: 'vertical' }}
                                                     rows={3}
                                                     value={actionForm.description}
-                                                    onChange={(event) =>
-                                                        setActionForm((current) => ({
-                                                            ...current,
-                                                            description: event.target.value,
-                                                        }))
-                                                    }
+                                                    onChange={(event) => setActionForm((current) => ({
+                                                        ...current,
+                                                        description: event.target.value,
+                                                    }))}
                                                     placeholder="Describe the work required, verification steps and expected outcome..."
                                                 />
                                             </div>
 
-                                            <div
-                                                style={{
-                                                    display: 'grid',
-                                                    gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                                                    gap: 12,
-                                                }}
-                                            >
+                                            <div style={{
+                                                display: 'grid',
+                                                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                                                gap: 12,
+                                            }}>
                                                 <div>
-                                                    <label style={fieldLabel} htmlFor="action-priority">
-                                                        Priority
-                                                    </label>
+                                                    <label style={fieldLabel} htmlFor="action-priority">Priority</label>
                                                     <select
                                                         id="action-priority"
                                                         style={inputStyle}
                                                         value={actionForm.priority}
-                                                        onChange={(event) =>
-                                                            setActionForm((current) => ({
-                                                                ...current,
-                                                                priority: event.target.value as ActionPriority,
-                                                            }))
-                                                        }
+                                                        onChange={(event) => setActionForm((current) => ({
+                                                            ...current,
+                                                            priority: event.target.value as ActionPriority,
+                                                        }))}
                                                     >
                                                         <option value="low">Low</option>
                                                         <option value="medium">Medium</option>
@@ -1381,19 +1263,15 @@ export default function RecoveryPlans() {
                                                 </div>
 
                                                 <div>
-                                                    <label style={fieldLabel} htmlFor="action-status">
-                                                        Status
-                                                    </label>
+                                                    <label style={fieldLabel} htmlFor="action-status">Status</label>
                                                     <select
                                                         id="action-status"
                                                         style={inputStyle}
                                                         value={actionForm.status}
-                                                        onChange={(event) =>
-                                                            setActionForm((current) => ({
-                                                                ...current,
-                                                                status: event.target.value as ActionStatus,
-                                                            }))
-                                                        }
+                                                        onChange={(event) => setActionForm((current) => ({
+                                                            ...current,
+                                                            status: event.target.value as ActionStatus,
+                                                        }))}
                                                     >
                                                         <option value="pending">Not started</option>
                                                         <option value="in_progress">In progress</option>
@@ -1403,37 +1281,58 @@ export default function RecoveryPlans() {
                                                 </div>
                                             </div>
 
-                                            <div
-                                                style={{
-                                                    display: 'grid',
-                                                    gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                                                    gap: 12,
-                                                }}
-                                            >
+                                            <div style={{
+                                                display: 'grid',
+                                                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                                                gap: 12,
+                                            }}>
                                                 <div>
                                                     <label style={fieldLabel} htmlFor="action-assignee">
-                                                        <User size={13} style={{ verticalAlign: 'middle' }} /> Assigned user UUID
+                                                        <User size={13} style={{ verticalAlign: 'middle' }} /> Assigned workspace member
                                                     </label>
-                                                    <input
+
+                                                    <select
                                                         id="action-assignee"
                                                         style={inputStyle}
                                                         value={actionForm.assigned_to}
-                                                        onChange={(event) =>
-                                                            setActionForm((current) => ({
-                                                                ...current,
-                                                                assigned_to: event.target.value,
-                                                            }))
-                                                        }
-                                                        placeholder="Optional user UUID"
-                                                    />
-                                                    <p
-                                                        style={{
-                                                            margin: '6px 0 0',
-                                                            color: '#8993a5',
-                                                            fontSize: 10,
-                                                        }}
+                                                        disabled={membersLoading}
+                                                        onChange={(event) => setActionForm((current) => ({
+                                                            ...current,
+                                                            assigned_to: event.target.value,
+                                                        }))}
                                                     >
-                                                        Leave blank if nobody is assigned yet. The user must belong to this workspace.
+                                                        <option value="">
+                                                            {membersLoading ? 'Loading members...' : 'Unassigned'}
+                                                        </option>
+
+                                                        {editingActionId &&
+                                                            actionForm.assigned_to &&
+                                                            !members.some((member) => member.user_id === actionForm.assigned_to) && (
+                                                                <option value={actionForm.assigned_to}>
+                                                                    Previously assigned member
+                                                                </option>
+                                                            )}
+
+                                                        {members.map((member) => (
+                                                            <option key={member.membership_id} value={member.user_id}>
+                                                                {member.display_name || member.email || 'Unnamed member'}
+                                                                {member.email ? ` (${member.email})` : ''}
+                                                                {' · '}
+                                                                {formatLabel(member.role)}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+
+                                                    <p style={{
+                                                        margin: '6px 0 0',
+                                                        color: membersError ? '#b42318' : '#8993a5',
+                                                        fontSize: 10,
+                                                    }}>
+                                                        {membersError
+                                                            ? 'Could not load workspace members. Use Refresh to try again.'
+                                                            : membersLoading
+                                                                ? 'Loading active workspace members...'
+                                                                : 'Choose an active member of this workspace. Leave unassigned if nobody is responsible yet.'}
                                                     </p>
                                                 </div>
 
@@ -1446,12 +1345,10 @@ export default function RecoveryPlans() {
                                                         type="date"
                                                         style={inputStyle}
                                                         value={actionForm.due_date}
-                                                        onChange={(event) =>
-                                                            setActionForm((current) => ({
-                                                                ...current,
-                                                                due_date: event.target.value,
-                                                            }))
-                                                        }
+                                                        onChange={(event) => setActionForm((current) => ({
+                                                            ...current,
+                                                            due_date: event.target.value,
+                                                        }))}
                                                     />
                                                 </div>
                                             </div>
@@ -1465,14 +1362,10 @@ export default function RecoveryPlans() {
                                                         color: '#fff',
                                                         borderColor: '#3978ed',
                                                     }}
-                                                    disabled={processing}
+                                                    disabled={processing || membersLoading}
                                                     onClick={() => void saveAction()}
                                                 >
-                                                    {processing ? (
-                                                        <Loader2 size={15} />
-                                                    ) : (
-                                                        <Save size={15} />
-                                                    )}
+                                                    {processing ? <Loader2 size={15} /> : <Save size={15} />}
                                                     {editingActionId ? 'Save changes' : 'Create action'}
                                                 </button>
 
@@ -1490,209 +1383,150 @@ export default function RecoveryPlans() {
                                     </div>
                                 )}
 
-                                {/* ACTION LIST */}
                                 <div style={{ marginTop: 20 }}>
                                     {actionsLoading ? (
                                         <div style={{ padding: 25, textAlign: 'center' }}>
-                                            <Loader2
-                                                size={22}
-                                                className="sim-spin"
-                                                style={{ color: '#3978ed' }}
-                                            />
-                                            <p style={{ color: '#8993a5', fontSize: 12 }}>
-                                                Loading recovery actions...
-                                            </p>
+                                            <Loader2 size={22} className="sim-spin" style={{ color: '#3978ed' }} />
+                                            <p style={{ color: '#8993a5', fontSize: 12 }}>Loading recovery actions...</p>
                                         </div>
                                     ) : actions.length === 0 ? (
-                                        <div
-                                            style={{
-                                                padding: '30px 16px',
-                                                textAlign: 'center',
-                                                background: '#f7f9fc',
-                                                borderRadius: 10,
-                                            }}
-                                        >
-                                            <ClipboardList
-                                                size={27}
-                                                style={{ color: '#94a3b8' }}
-                                            />
-                                            <h4
-                                                style={{
-                                                    margin: '10px 0 5px',
-                                                    color: '#344054',
-                                                    fontSize: 14,
-                                                }}
-                                            >
+                                        <div style={{
+                                            padding: '30px 16px',
+                                            textAlign: 'center',
+                                            background: '#f7f9fc',
+                                            borderRadius: 10,
+                                        }}>
+                                            <ClipboardList size={27} style={{ color: '#94a3b8' }} />
+                                            <h4 style={{
+                                                margin: '10px 0 5px',
+                                                color: '#344054',
+                                                fontSize: 14,
+                                            }}>
                                                 No recovery actions yet
                                             </h4>
-                                            <p
-                                                style={{
-                                                    margin: 0,
-                                                    color: '#8993a5',
-                                                    fontSize: 12,
-                                                    lineHeight: 1.7,
-                                                }}
-                                            >
+                                            <p style={{
+                                                margin: 0,
+                                                color: '#8993a5',
+                                                fontSize: 12,
+                                                lineHeight: 1.7,
+                                            }}>
                                                 Add the first action to turn this simulation assessment into an actionable recovery plan.
                                             </p>
                                         </div>
                                     ) : (
                                         <div style={{ display: 'grid', gap: 11 }}>
                                             {actions.map((action) => (
-                                                <div
-                                                    key={action.id}
-                                                    style={{
-                                                        padding: 15,
-                                                        border: '1px solid #e6ebf2',
-                                                        borderRadius: 11,
-                                                        background: '#fff',
-                                                    }}
-                                                >
-                                                    <div
-                                                        style={{
-                                                            display: 'flex',
-                                                            justifyContent: 'space-between',
-                                                            alignItems: 'flex-start',
-                                                            gap: 12,
-                                                            flexWrap: 'wrap',
-                                                        }}
-                                                    >
+                                                <div key={action.id} style={{
+                                                    padding: 15,
+                                                    border: '1px solid #e6ebf2',
+                                                    borderRadius: 11,
+                                                    background: '#fff',
+                                                }}>
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        justifyContent: 'space-between',
+                                                        alignItems: 'flex-start',
+                                                        gap: 12,
+                                                        flexWrap: 'wrap',
+                                                    }}>
                                                         <div style={{ minWidth: 0, flex: 1 }}>
-                                                            <strong
-                                                                style={{
-                                                                    display: 'block',
-                                                                    color: '#253047',
-                                                                    fontSize: 13,
-                                                                    lineHeight: 1.5,
-                                                                }}
-                                                            >
+                                                            <strong style={{
+                                                                display: 'block',
+                                                                color: '#253047',
+                                                                fontSize: 13,
+                                                                lineHeight: 1.5,
+                                                            }}>
                                                                 {action.title}
                                                             </strong>
 
                                                             {action.description && (
-                                                                <p
-                                                                    style={{
-                                                                        margin: '7px 0 0',
-                                                                        color: '#667085',
-                                                                        fontSize: 12,
-                                                                        lineHeight: 1.7,
-                                                                        whiteSpace: 'pre-wrap',
-                                                                    }}
-                                                                >
+                                                                <p style={{
+                                                                    margin: '7px 0 0',
+                                                                    color: '#667085',
+                                                                    fontSize: 12,
+                                                                    lineHeight: 1.7,
+                                                                    whiteSpace: 'pre-wrap',
+                                                                }}>
                                                                     {action.description}
                                                                 </p>
                                                             )}
                                                         </div>
 
-                                                        <div
-                                                            style={{
-                                                                display: 'flex',
-                                                                flexWrap: 'wrap',
-                                                                gap: 6,
-                                                            }}
-                                                        >
-                                                            <span
-                                                                style={{
-                                                                    padding: '4px 8px',
-                                                                    borderRadius: 20,
-                                                                    background: `${priorityColors[action.priority]}15`,
-                                                                    color: priorityColors[action.priority],
-                                                                    fontSize: 10,
-                                                                    fontWeight: 700,
-                                                                    textTransform: 'capitalize',
-                                                                }}
-                                                            >
+                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                                                            <span style={{
+                                                                padding: '4px 8px',
+                                                                borderRadius: 20,
+                                                                background: `${priorityColors[action.priority]}15`,
+                                                                color: priorityColors[action.priority],
+                                                                fontSize: 10,
+                                                                fontWeight: 700,
+                                                                textTransform: 'capitalize',
+                                                            }}>
                                                                 {action.priority}
                                                             </span>
-
-                                                            <span
-                                                                style={{
-                                                                    padding: '4px 8px',
-                                                                    borderRadius: 20,
-                                                                    background: `${actionStatusColors[action.status]}15`,
-                                                                    color: actionStatusColors[action.status],
-                                                                    fontSize: 10,
-                                                                    fontWeight: 700,
-                                                                }}
-                                                            >
+                                                            <span style={{
+                                                                padding: '4px 8px',
+                                                                borderRadius: 20,
+                                                                background: `${actionStatusColors[action.status]}15`,
+                                                                color: actionStatusColors[action.status],
+                                                                fontSize: 10,
+                                                                fontWeight: 700,
+                                                            }}>
                                                                 {actionStatusLabels[action.status]}
                                                             </span>
                                                         </div>
                                                     </div>
 
-                                                    <div
-                                                        style={{
-                                                            display: 'flex',
-                                                            flexWrap: 'wrap',
-                                                            gap: 14,
-                                                            marginTop: 13,
-                                                            color: '#8993a5',
-                                                            fontSize: 11,
-                                                        }}
-                                                    >
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        flexWrap: 'wrap',
+                                                        gap: 14,
+                                                        marginTop: 13,
+                                                        color: '#8993a5',
+                                                        fontSize: 11,
+                                                    }}>
                                                         <span>
-                                                            <CalendarDays
-                                                                size={12}
-                                                                style={{ verticalAlign: 'middle', marginRight: 4 }}
-                                                            />
+                                                            <CalendarDays size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
                                                             {formatDateOnly(action.due_date)}
                                                         </span>
-
                                                         <span>
-                                                            <User
-                                                                size={12}
-                                                                style={{ verticalAlign: 'middle', marginRight: 4 }}
-                                                            />
-                                                            {action.assigned_to
-                                                                ? `User: ${action.assigned_to}`
-                                                                : 'Unassigned'}
+                                                            <User size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                                                            {getMemberLabel(action.assigned_to)}
                                                         </span>
-
                                                         {action.completed_at && (
                                                             <span>
-                                                                <CheckCircle2
-                                                                    size={12}
-                                                                    style={{ verticalAlign: 'middle', marginRight: 4 }}
-                                                                />
+                                                                <CheckCircle2 size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
                                                                 Completed {formatDate(action.completed_at)}
                                                             </span>
                                                         )}
                                                     </div>
 
-                                                    <div
-                                                        style={{
-                                                            display: 'flex',
-                                                            flexWrap: 'wrap',
-                                                            alignItems: 'center',
-                                                            gap: 8,
-                                                            marginTop: 13,
-                                                            paddingTop: 12,
-                                                            borderTop: '1px solid #eef1f5',
-                                                        }}
-                                                    >
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        flexWrap: 'wrap',
+                                                        alignItems: 'center',
+                                                        gap: 8,
+                                                        marginTop: 13,
+                                                        paddingTop: 12,
+                                                        borderTop: '1px solid #eef1f5',
+                                                    }}>
                                                         {canCreateOrSubmit && (
                                                             <>
-                                                                <label
-                                                                    htmlFor={`status-${action.id}`}
-                                                                    style={{
-                                                                        color: '#667085',
-                                                                        fontSize: 11,
-                                                                        fontWeight: 600,
-                                                                    }}
-                                                                >
+                                                                <label htmlFor={`status-${action.id}`} style={{
+                                                                    color: '#667085',
+                                                                    fontSize: 11,
+                                                                    fontWeight: 600,
+                                                                }}>
                                                                     Update status
                                                                 </label>
-
                                                                 <select
                                                                     id={`status-${action.id}`}
                                                                     value={action.status}
                                                                     disabled={processing}
-                                                                    onChange={(event) =>
-                                                                        void updateActionStatus(
-                                                                            action,
-                                                                            event.target.value as ActionStatus,
-                                                                        )
-                                                                    }
+                                                                    onChange={(event) => void updateActionStatus(
+                                                                        action,
+                                                                        event.target.value as ActionStatus,
+                                                                    )}
                                                                     style={{
                                                                         ...inputStyle,
                                                                         width: 'auto',
@@ -1745,17 +1579,13 @@ export default function RecoveryPlans() {
                                 </div>
                             </div>
 
-                            {/* SIMULATION ASSESSMENT */}
                             <div style={cardStyle}>
                                 <h4 style={sectionTitle}>Simulation assessment</h4>
-
-                                <div
-                                    style={{
-                                        display: 'grid',
-                                        gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-                                        gap: 12,
-                                    }}
-                                >
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+                                    gap: 12,
+                                }}>
                                     <Info label="Suppliers" value={networkCounts.suppliers ?? '—'} />
                                     <Info label="Facilities" value={networkCounts.facilities ?? '—'} />
                                     <Info label="Materials" value={networkCounts.materials ?? '—'} />
@@ -1774,28 +1604,24 @@ export default function RecoveryPlans() {
                                         <DataDisplay value={summary.disruption} />
                                     </div>
                                 )}
-
                                 {Boolean(summary.facility_exposure) && (
                                     <div style={{ marginTop: 20 }}>
                                         <h4 style={sectionTitle}>Facility exposure</h4>
                                         <DataDisplay value={summary.facility_exposure} />
                                     </div>
                                 )}
-
                                 {Boolean(summary.supplier_material_dependency) && (
                                     <div style={{ marginTop: 20 }}>
                                         <h4 style={sectionTitle}>Supplier-material dependency</h4>
                                         <DataDisplay value={summary.supplier_material_dependency} />
                                     </div>
                                 )}
-
                                 {Boolean(summary.facility_risk_assessment) && (
                                     <div style={{ marginTop: 20 }}>
                                         <h4 style={sectionTitle}>Facility risk assessment</h4>
                                         <DataDisplay value={summary.facility_risk_assessment} />
                                     </div>
                                 )}
-
                                 {Array.isArray(summary.directly_affected_assets) &&
                                     summary.directly_affected_assets.length > 0 && (
                                         <div style={{ marginTop: 20 }}>
@@ -1805,20 +1631,16 @@ export default function RecoveryPlans() {
                                     )}
                             </div>
 
-                            {/* ASSUMPTIONS */}
                             <div style={cardStyle}>
                                 <h4 style={sectionTitle}>Assumptions and limitations</h4>
-
                                 {selectedPlan.assumptions?.length ? (
-                                    <ul
-                                        style={{
-                                            margin: 0,
-                                            paddingLeft: 20,
-                                            color: '#667085',
-                                            fontSize: 12,
-                                            lineHeight: 1.9,
-                                        }}
-                                    >
+                                    <ul style={{
+                                        margin: 0,
+                                        paddingLeft: 20,
+                                        color: '#667085',
+                                        fontSize: 12,
+                                        lineHeight: 1.9,
+                                    }}>
                                         {selectedPlan.assumptions.map((assumption, index) => (
                                             <li key={index}>{assumption}</li>
                                         ))}
@@ -1830,61 +1652,47 @@ export default function RecoveryPlans() {
                                 )}
                             </div>
 
-                            {/* REVIEW NOTE */}
                             {selectedPlan.review_note && (
                                 <div style={cardStyle}>
                                     <h4 style={sectionTitle}>Review note</h4>
-                                    <p
-                                        style={{
-                                            margin: 0,
-                                            color: '#667085',
-                                            fontSize: 13,
-                                            lineHeight: 1.7,
-                                        }}
-                                    >
+                                    <p style={{
+                                        margin: 0,
+                                        color: '#667085',
+                                        fontSize: 13,
+                                        lineHeight: 1.7,
+                                    }}>
                                         {selectedPlan.review_note}
                                     </p>
-
                                     {selectedPlan.reviewed_at && (
-                                        <p
-                                            style={{
-                                                margin: '9px 0 0',
-                                                color: '#8993a5',
-                                                fontSize: 11,
-                                            }}
-                                        >
+                                        <p style={{
+                                            margin: '9px 0 0',
+                                            color: '#8993a5',
+                                            fontSize: 11,
+                                        }}>
                                             Reviewed {formatDate(selectedPlan.reviewed_at)}
                                         </p>
                                     )}
                                 </div>
                             )}
 
-                            {/* APPROVAL WORKFLOW */}
                             {selectedPlan.approval_status !== 'approved' &&
                                 selectedPlan.approval_status !== 'rejected' && (
                                     <div style={cardStyle}>
                                         <h4 style={sectionTitle}>Review and approval</h4>
-
-                                        <p
-                                            style={{
-                                                margin: '0 0 14px',
-                                                color: '#7b8495',
-                                                fontSize: 12,
-                                                lineHeight: 1.7,
-                                            }}
-                                        >
+                                        <p style={{
+                                            margin: '0 0 14px',
+                                            color: '#7b8495',
+                                            fontSize: 12,
+                                            lineHeight: 1.7,
+                                        }}>
                                             {selectedPlan.approval_status === 'draft'
                                                 ? 'Submit this draft when it is ready for an owner or admin to review.'
                                                 : 'An owner or admin can approve or reject this plan. The plan creator cannot approve their own plan.'}
                                         </p>
 
-                                        <label
-                                            htmlFor="recovery-decision-note"
-                                            style={fieldLabel}
-                                        >
+                                        <label htmlFor="recovery-decision-note" style={fieldLabel}>
                                             Review note
                                         </label>
-
                                         <textarea
                                             id="recovery-decision-note"
                                             value={decisionNote}
@@ -1894,14 +1702,12 @@ export default function RecoveryPlans() {
                                             style={{ ...inputStyle, resize: 'vertical' }}
                                         />
 
-                                        <div
-                                            style={{
-                                                display: 'flex',
-                                                flexWrap: 'wrap',
-                                                gap: 9,
-                                                marginTop: 13,
-                                            }}
-                                        >
+                                        <div style={{
+                                            display: 'flex',
+                                            flexWrap: 'wrap',
+                                            gap: 9,
+                                            marginTop: 13,
+                                        }}>
                                             {selectedPlan.approval_status === 'draft' &&
                                                 canCreateOrSubmit && (
                                                     <button
@@ -1915,11 +1721,7 @@ export default function RecoveryPlans() {
                                                         disabled={processing}
                                                         onClick={() => void updatePlanStatus('pending')}
                                                     >
-                                                        {processing ? (
-                                                            <Loader2 size={15} />
-                                                        ) : (
-                                                            <Clock3 size={15} />
-                                                        )}
+                                                        {processing ? <Loader2 size={15} /> : <Clock3 size={15} />}
                                                         Submit for review
                                                     </button>
                                                 )}
@@ -1939,14 +1741,9 @@ export default function RecoveryPlans() {
                                                             disabled={processing}
                                                             onClick={() => void updatePlanStatus('approved')}
                                                         >
-                                                            {processing ? (
-                                                                <Loader2 size={15} />
-                                                            ) : (
-                                                                <CheckCircle2 size={15} />
-                                                            )}
+                                                            {processing ? <Loader2 size={15} /> : <CheckCircle2 size={15} />}
                                                             Approve plan
                                                         </button>
-
                                                         <button
                                                             type="button"
                                                             style={{
@@ -1958,11 +1755,7 @@ export default function RecoveryPlans() {
                                                             disabled={processing}
                                                             onClick={() => void updatePlanStatus('rejected')}
                                                         >
-                                                            {processing ? (
-                                                                <Loader2 size={15} />
-                                                            ) : (
-                                                                <XCircle size={15} />
-                                                            )}
+                                                            {processing ? <Loader2 size={15} /> : <XCircle size={15} />}
                                                             Reject plan
                                                         </button>
                                                     </>
@@ -1974,27 +1767,22 @@ export default function RecoveryPlans() {
                             {selectedPlan.approval_status === 'pending' &&
                                 canApprove &&
                                 selectedPlan.created_by === user?.id && (
-                                    <div
-                                        style={{
-                                            ...cardStyle,
-                                            color: '#8a641b',
-                                            background: '#fffbeb',
-                                            borderColor: '#f2dfae',
-                                            fontSize: 12,
-                                        }}
-                                    >
-                                        You created this plan. A different owner or admin must
-                                        review it.
+                                    <div style={{
+                                        ...cardStyle,
+                                        color: '#8a641b',
+                                        background: '#fffbeb',
+                                        borderColor: '#f2dfae',
+                                        fontSize: 12,
+                                    }}>
+                                        You created this plan. A different owner or admin must review it.
                                     </div>
                                 )}
 
-                            <div
-                                style={{
-                                    color: '#8993a5',
-                                    fontSize: 11,
-                                    lineHeight: 1.7,
-                                }}
-                            >
+                            <div style={{
+                                color: '#8993a5',
+                                fontSize: 11,
+                                lineHeight: 1.7,
+                            }}>
                                 Recovery actions are operational tasks recorded by your team.
                                 Their progress does not automatically represent actual
                                 restoration of operations. Owners, deadlines and feasibility
@@ -2008,10 +1796,6 @@ export default function RecoveryPlans() {
     )
 }
 
-/* READABLE ASSESSMENT DATA
-   Displays nested objects and arrays as labelled information,
-   instead of raw JSON or [object Object].
-*/
 function DataDisplay({
     value,
     depth = 0,
@@ -2039,25 +1823,20 @@ function DataDisplay({
         return (
             <div style={{ display: 'grid', gap: 10 }}>
                 {value.map((item, index) => (
-                    <div
-                        key={index}
-                        style={{
-                            padding: 12,
-                            borderRadius: 9,
-                            background: depth === 0 ? '#f7f9fc' : '#fff',
-                            border: '1px solid #e8edf4',
-                        }}
-                    >
+                    <div key={index} style={{
+                        padding: 12,
+                        borderRadius: 9,
+                        background: depth === 0 ? '#f7f9fc' : '#fff',
+                        border: '1px solid #e8edf4',
+                    }}>
                         {typeof item === 'object' && item !== null ? (
                             <>
-                                <div
-                                    style={{
-                                        marginBottom: 10,
-                                        color: '#344054',
-                                        fontSize: 12,
-                                        fontWeight: 700,
-                                    }}
-                                >
+                                <div style={{
+                                    marginBottom: 10,
+                                    color: '#344054',
+                                    fontSize: 12,
+                                    fontWeight: 700,
+                                }}>
                                     Record {index + 1}
                                 </div>
                                 <DataDisplay value={item} depth={depth + 1} />
@@ -2085,54 +1864,44 @@ function DataDisplay({
         }
 
         return (
-            <div
-                style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-                    gap: 9,
-                }}
-            >
+            <div style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                gap: 9,
+            }}>
                 {entries.map(([key, item]) => {
-                    const nested =
-                        typeof item === 'object' && item !== null
+                    const nested = typeof item === 'object' && item !== null
 
                     return (
-                        <div
-                            key={key}
-                            style={{
-                                gridColumn: nested ? '1 / -1' : undefined,
-                                minWidth: 0,
-                                padding: 11,
-                                borderRadius: 8,
-                                background: depth === 0 ? '#f7f9fc' : '#fff',
-                                border: '1px solid #e8edf4',
-                            }}
-                        >
-                            <div
-                                style={{
-                                    marginBottom: nested ? 9 : 5,
-                                    color: '#8993a5',
-                                    fontSize: 10,
-                                    fontWeight: 700,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '.035em',
-                                }}
-                            >
+                        <div key={key} style={{
+                            gridColumn: nested ? '1 / -1' : undefined,
+                            minWidth: 0,
+                            padding: 11,
+                            borderRadius: 8,
+                            background: depth === 0 ? '#f7f9fc' : '#fff',
+                            border: '1px solid #e8edf4',
+                        }}>
+                            <div style={{
+                                marginBottom: nested ? 9 : 5,
+                                color: '#8993a5',
+                                fontSize: 10,
+                                fontWeight: 700,
+                                textTransform: 'uppercase',
+                                letterSpacing: '.035em',
+                            }}>
                                 {formatLabel(key)}
                             </div>
 
                             {nested ? (
                                 <DataDisplay value={item} depth={depth + 1} />
                             ) : (
-                                <div
-                                    style={{
-                                        color: '#344054',
-                                        fontSize: 12,
-                                        lineHeight: 1.6,
-                                        overflowWrap: 'anywhere',
-                                        whiteSpace: 'pre-wrap',
-                                    }}
-                                >
+                                <div style={{
+                                    color: '#344054',
+                                    fontSize: 12,
+                                    lineHeight: 1.6,
+                                    overflowWrap: 'anywhere',
+                                    whiteSpace: 'pre-wrap',
+                                }}>
                                     {formatReadableValue(item)}
                                 </div>
                             )}
@@ -2144,14 +1913,12 @@ function DataDisplay({
     }
 
     return (
-        <div
-            style={{
-                color: '#475467',
-                fontSize: 12,
-                lineHeight: 1.7,
-                overflowWrap: 'anywhere',
-            }}
-        >
+        <div style={{
+            color: '#475467',
+            fontSize: 12,
+            lineHeight: 1.7,
+            overflowWrap: 'anywhere',
+        }}>
             {formatReadableValue(value)}
         </div>
     )
@@ -2165,33 +1932,26 @@ function Info({
     value: string | number
 }) {
     return (
-        <div
-            style={{
-                padding: 12,
-                borderRadius: 9,
-                background: '#f7f9fc',
-                minWidth: 0,
-            }}
-        >
-            <div
-                style={{
-                    color: '#8993a5',
-                    fontSize: 11,
-                    marginBottom: 6,
-                    textTransform: 'capitalize',
-                }}
-            >
+        <div style={{
+            padding: 12,
+            borderRadius: 9,
+            background: '#f7f9fc',
+            minWidth: 0,
+        }}>
+            <div style={{
+                color: '#8993a5',
+                fontSize: 11,
+                marginBottom: 6,
+                textTransform: 'capitalize',
+            }}>
                 {label}
             </div>
-
-            <strong
-                style={{
-                    color: '#344054',
-                    fontSize: 13,
-                    overflowWrap: 'anywhere',
-                    textTransform: 'capitalize',
-                }}
-            >
+            <strong style={{
+                color: '#344054',
+                fontSize: 13,
+                overflowWrap: 'anywhere',
+                textTransform: 'capitalize',
+            }}>
                 {String(value)}
             </strong>
         </div>
