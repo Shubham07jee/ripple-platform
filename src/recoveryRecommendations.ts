@@ -185,26 +185,25 @@ export function generateRecoveryRecommendations(
 
             break
         }
-
         case 'facility_shutdown': {
             add(
                 'facility-safety',
                 'Verify facility safety and operating conditions',
                 `Confirm whether ${assetName} is safe, accessible and authorized to resume operations.`,
                 'A facility shutdown is recorded.',
-                `${countText(exposure.inventory_records, 'Facility inventory records')} · ${countText(exposure.exposed_facilities, 'Exposed facilities')}.`,
+                `Related inventory context: ${inventoryEvidence}.`,
                 'Obtain authorization from the responsible facility and safety teams before resuming operations or moving inventory.',
                 severityPriority,
             )
 
-            if (exposedFacilities.length > 0) {
+            if ((number(inventory.related_records) ?? 0) > 0) {
                 add(
                     'facility-inventory-protection',
-                    'Protect and assess exposed inventory',
-                    `Review stock held at the affected or exposed facilities: ${facilityNames(exposedFacilities) || 'Exposed facilities'}. Identify materials requiring protection, inspection or controlled relocation.`,
-                    'The simulation identifies facilities holding related inventory.',
-                    `${exposedFacilities.length} facility exposure records are available. ${quantityText(exposure.total_available, 'Recorded available quantity')}.`,
-                    'Verify physical stock, storage conditions, reservations and receiving-site capacity before relocation.',
+                    'Protect and assess inventory at the affected facility',
+                    `Review inventory recorded against ${assetName}. Identify materials requiring protection, inspection or controlled relocation.`,
+                    'The inventory snapshot contains records related to the affected facility.',
+                    inventoryEvidence,
+                    'Verify physical stock, storage conditions, reservations, ownership and receiving-site capacity before relocation. Recorded available quantity is not confirmed transferable stock.',
                     'high',
                 )
             }
@@ -235,6 +234,7 @@ export function generateRecoveryRecommendations(
 
             break
         }
+
 
         case 'transport_delay': {
             add(
@@ -686,7 +686,6 @@ export function generateRecoveryStrategies(
                 ],
             )
             break
-
         case 'facility_shutdown':
             add(
                 'facility-restoration',

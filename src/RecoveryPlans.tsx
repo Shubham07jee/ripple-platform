@@ -369,6 +369,13 @@ export default function RecoveryPlans() {
         ? generateRecoveryStrategies(selectedPlan.estimated_metrics)
         : []
 
+    const getCurrentRecommendation = (action: RecoveryAction) =>
+        recommendations.find(
+            (recommendation) =>
+                recommendation.title.trim().toLowerCase() ===
+                action.title.trim().toLowerCase(),
+        )
+
     const loadActions = useCallback(async (showLoading = true) => {
         if (!workspace?.id || !selectedPlanId) {
             setActions([])
@@ -1762,6 +1769,55 @@ export default function RecoveryPlans() {
                                                                 }}>
                                                                     {action.description}
                                                                 </p>
+                                                            )}
+
+                                                            {getCurrentRecommendation(action) && (
+                                                                <div style={{
+                                                                    marginTop: 12,
+                                                                    padding: 11,
+                                                                    borderRadius: 8,
+                                                                    background: '#f0f7ff',
+                                                                    border: '1px solid #d7e9ff',
+                                                                }}>
+                                                                    <strong style={{
+                                                                        display: 'block',
+                                                                        color: '#245b91',
+                                                                        fontSize: 11,
+                                                                        marginBottom: 7,
+                                                                    }}>
+                                                                        Latest simulation evidence
+                                                                    </strong>
+
+                                                                    <p style={{
+                                                                        margin: '0 0 6px',
+                                                                        color: '#475467',
+                                                                        fontSize: 11,
+                                                                        lineHeight: 1.6,
+                                                                    }}>
+                                                                        <strong>Reason: </strong>
+                                                                        {getCurrentRecommendation(action)?.reason}
+                                                                    </p>
+
+                                                                    <p style={{
+                                                                        margin: '0 0 6px',
+                                                                        color: '#475467',
+                                                                        fontSize: 11,
+                                                                        lineHeight: 1.6,
+                                                                    }}>
+                                                                        <strong>Evidence: </strong>
+                                                                        {getCurrentRecommendation(action)?.evidence}
+                                                                    </p>
+
+                                                                    <p style={{
+                                                                        margin: 0,
+                                                                        color: '#475467',
+                                                                        fontSize: 11,
+                                                                        lineHeight: 1.6,
+                                                                    }}>
+                                                                        <strong>Confirmation required: </strong>
+                                                                        {getCurrentRecommendation(action)?.confirmation}
+                                                                    </p>
+                                                                </div>
                                                             )}
                                                         </div>
 
