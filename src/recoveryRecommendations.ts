@@ -454,3 +454,238 @@ export function generateRecoveryRecommendations(
 
     return recommendations
 }
+
+
+export type RecoveryStrategy = {
+    id: string
+    title: string
+    description: string
+    priority: 'low' | 'medium' | 'high' | 'critical'
+    feasibility: 'needs_validation' | 'insufficient_data'
+    evidence: string
+    requiredChecks: string[]
+}
+
+export function generateRecoveryStrategies(
+    metrics: Data,
+): RecoveryStrategy[] {
+    const disruption = object(metrics.disruption)
+    const dependency = object(metrics.supplier_material_dependency)
+    const inventory = object(metrics.inventory_snapshot)
+    const comparison = object(metrics.inventory_comparison)
+    const network = object(metrics.network_impact)
+    const exposure = object(metrics.facility_exposure)
+
+    const type = text(disruption.disruption_type, 'other').toLowerCase()
+    const severity = text(disruption.severity, 'unknown').toLowerCase()
+
+    const priority: RecoveryStrategy['priority'] =
+        severity === 'critical' ? 'critical' :
+        severity === 'high' ? 'high' : 'medium'
+
+    const strategies: RecoveryStrategy[] = []
+
+    const add = (
+        id: string,
+        title: string,
+        description: string,
+        evidence: string,
+        requiredChecks: string[],
+        hasSupportingEvidence: boolean,
+    ) => {
+        strategies.push({
+            id,
+            title,
+            description,
+            priority,
+            feasibility: hasSupportingEvidence
+                ? 'needs_validation'
+                : 'insufficient_data',
+            evidence,
+            requiredChecks,
+        })
+    }
+
+    const linkedMaterials = number(dependency.linked_materials) ?? 0
+    const inventoryRecords = number(inventory.related_records) ?? 0
+    const outsideStock = array(comparison.materials).some(
+        item => (number(item.outside_exposure_available) ?? 0) > 0,
+    )
+    const affectedRoutes = array(network.affected_routes)
+    const exposedFacilities = array(exposure.facility_details)
+
+    switch (type) {
+        case 'supplier_failure':
+            add(
+                'restore-supplier',
+                'Restore supply through the affected supplier',
+                'Coordinate with the disrupted supplier to recover fulfilment and resume the existing supply relationship.',
+                `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(dependency.link_records, 'Supplier-material links')}.`,
+                [
+                    'Confirm supplier recovery date and available quantities.',
+                    'Verify affected purchase orders and delivery commitments.',
+                    'Validate revised lead times and quality requirements.',
+                ],
+                linkedMaterials > 0,
+            )
+
+            add(
+                'alternative-sourcing',
+                'Shift supply to qualified alternative suppliers',
+                'Evaluate qualified alternative sources for affected materials and arrange replacement supply where commercially and operationally feasible.',
+                `${countText(dependency.linked_materials, 'Linked materials')}. Alternative supplier capacity is not recorded.`,
+                [
+                    'Identify qualified alternative suppliers.',
+                    'Confirm available quantities, pricing and delivery dates.',
+                    'Obtain procurement and quality approval.',
+                ],
+                linkedMaterials > 0,
+            )
+
+            add(
+                'inventory-continuity',
+                'Use verified inventory to maintain operations',
+                'Assess whether existing stock outside the exposed supply or facility network can temporarily support affected operations.',
+                `${countText(inventory.related_records, 'Related inventory records')}; outside-exposure stock ${outsideStock ? 'has positive recorded quantities' : 'is not established'}.`,
+                [
+                    'Verify physical stock and material usability.',
+                    'Check reservations, ownership and actual demand.',
+                    'Confirm transfer authorization and transport capacity.',
+                ],
+                outsideStock || inventoryRecords > 0,
+            )
+            break
+
+        case 'facility_shutdown':
+            add(
+                'facility-restoration',
+                'Restore operations at the affected facility',
+                'Assess whether the affected facility can safely resume operations after the underlying disruption is resolved.',
+                `${countText(exposure.inventory_records, 'Facility inventory records')}; ${countText(exposure.exposed_facilities, 'Exposed facilities')}.`,
+                [
+                    'Obtain facility safety and restart authorization.',
+                    'Confirm equipment, workforce and utility readiness.',
+                    'Validate production capacity and restart schedule.',
+                ],
+                number(exposure.inventory_records) !== null ||
+                    number(exposure.exposed_facilities) !== null,
+            )
+
+            add(
+                'facility-transfer',
+                'Shift operations or inventory to another facility',
+                'Evaluate whether another facility can temporarily support affected operations or receive protected inventory.',
+                `${exposedFacilities.length} facility exposure records; receiving capacity is not established.`,
+                [
+                    'Identify an operational alternative facility.',
+                    'Confirm spare production or storage capacity.',
+                    'Validate material transfer, logistics and authorization.',
+                ],
+                exposedFacilities.length > 0 ||
+                    number(network.affected_facility_count) !== null,
+            )
+            break
+
+        case 'transport_delay':
+            add(
+                'transport-recovery',
+                'Recover the existing transport movement',
+                'Coordinate with the carrier to recover delayed shipments using the existing transport arrangement.',
+                `${countText(network.affected_route_count, 'Affected routes')}.`,
+                [
+                    'Confirm actual affected shipments and locations.',
+                    'Obtain a revised carrier delivery commitment.',
+                    'Verify shipment priority and delivery requirements.',
+                ],
+                affectedRoutes.length > 0,
+            )
+
+            add(
+                'alternative-transport',
+                'Use an alternative route or transport arrangement',
+                'Evaluate alternative routes or carriers to restore material movement where the existing transport arrangement cannot meet requirements.',
+                `${affectedRoutes.length} connected route records; alternative route capacity is not confirmed.`,
+                [
+                    'Confirm alternative route and carrier availability.',
+                    'Check capacity, restrictions, cost and transit time.',
+                    'Confirm revised delivery commitments.',
+                ],
+                affectedRoutes.length > 0,
+            )
+            break
+
+        case 'material_shortage':
+            add(
+                'replenishment',
+                'Replenish the affected material',
+                'Prioritize confirmed replenishment through existing or alternative qualified suppliers.',
+                `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(inventory.related_records, 'Related inventory records')}.`,
+                [
+                    'Verify actual shortage against physical stock and demand.',
+                    'Confirm supplier quantities and delivery commitments.',
+                    'Validate material quality and purchasing approval.',
+                ],
+                linkedMaterials > 0,
+            )
+
+            add(
+                'allocation',
+                'Reallocate verified available stock',
+                'Evaluate redistribution of usable inventory to the operations with the highest validated requirements.',
+                `${countText(inventory.related_records, 'Related inventory records')}; ${quantityText(inventory.related_available, 'Recorded available quantity')}.`,
+                [
+                    'Verify physical stock and reservations.',
+                    'Prioritize actual production and customer requirements.',
+                    'Confirm transfer feasibility and receiving capacity.',
+                ],
+                inventoryRecords > 0,
+            )
+            break
+
+        case 'natural_disaster':
+            add(
+                'emergency-continuity',
+                'Activate emergency business continuity',
+                'Coordinate personnel safety, site status and continuity measures with responsible teams and local authorities.',
+                `${countText(network.affected_facility_count, 'Affected facilities')}; ${countText(network.affected_route_count, 'Affected routes')}.`,
+                [
+                    'Follow emergency-service and authority instructions.',
+                    'Confirm personnel safety and site accessibility.',
+                    'Obtain verified facility and logistics status.',
+                ],
+                true,
+            )
+            break
+
+        case 'quality_issue':
+            add(
+                'quality-containment',
+                'Contain affected materials and restore quality compliance',
+                'Identify and isolate affected batches before determining whether replacement, rework or release is appropriate.',
+                `${countText(dependency.linked_materials, 'Linked materials')}; batch-level traceability is not established by the simulation.`,
+                [
+                    'Identify affected batches and quantities.',
+                    'Obtain Quality Assurance disposition.',
+                    'Verify replacement material compliance.',
+                ],
+                linkedMaterials > 0 || inventoryRecords > 0,
+            )
+            break
+
+        default:
+            add(
+                'coordinated-continuity',
+                'Coordinate a cross-functional recovery response',
+                'Develop a coordinated response across affected suppliers, facilities, materials and logistics based on verified operational conditions.',
+                `${countText(network.affected_facility_count, 'Affected facilities')}; ${countText(network.affected_route_count, 'Affected routes')}; ${countText(network.affected_material_count, 'Affected materials')}.`,
+                [
+                    'Confirm the actual operational impact.',
+                    'Identify available resources and constraints.',
+                    'Obtain operational, procurement and logistics approval.',
+                ],
+                true,
+            )
+    }
+
+    return strategies
+}

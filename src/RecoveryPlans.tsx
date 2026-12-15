@@ -1,5 +1,8 @@
 
-import { generateRecoveryRecommendations } from './recoveryRecommendations'
+import {
+    generateRecoveryRecommendations,
+    generateRecoveryStrategies,
+} from './recoveryRecommendations'
 import { useCallback, useEffect, useState } from 'react'
 import {
     AlertCircle,
@@ -362,6 +365,10 @@ export default function RecoveryPlans() {
         ? generateRecoveryRecommendations(selectedPlan.estimated_metrics)
         : []
 
+    const strategies = selectedPlan
+        ? generateRecoveryStrategies(selectedPlan.estimated_metrics)
+        : []
+
     const loadActions = useCallback(async (showLoading = true) => {
         if (!workspace?.id || !selectedPlanId) {
             setActions([])
@@ -447,6 +454,65 @@ export default function RecoveryPlans() {
             )
         } finally {
             setAddingRecommendationId(null)
+        }
+    }
+
+    const selectRecoveryStrategy = async (strategy: (typeof strategies)[number]) => {
+        if (!selectedPlan || !workspace?.id || !user?.id) {
+            setError('Your workspace, user or recovery plan information is unavailable.')
+            return
+        }
+
+        if (
+            selectedPlan.approval_status !== 'draft' ||
+            selectedPlan.created_by !== user.id
+        ) {
+            setError('Only the creator can select a strategy while the plan is in draft.')
+            return
+        }
+
+        if (!canCreateOrSubmit) {
+            setError('Your workspace role cannot select a recovery strategy.')
+            return
+        }
+
+        setProcessing(true)
+        setError('')
+        setNotice('')
+
+        try {
+            const result = await supabase
+                .from('recovery_plans')
+                .update({
+                    strategy: strategy.title,
+                    feasibility_status: strategy.feasibility,
+                })
+                .eq('id', selectedPlan.id)
+                .eq('organization_id', workspace.id)
+                .eq('created_by', user.id)
+                .eq('approval_status', 'draft')
+                .select('*')
+                .single()
+
+            if (result.error) throw new Error(result.error.message)
+
+            setPlans(current =>
+                current.map(plan =>
+                    plan.id === selectedPlan.id
+                        ? result.data as RecoveryPlan
+                        : plan
+                )
+            )
+
+            setNotice(`"${strategy.title}" selected as the recovery strategy.`)
+        } catch (e) {
+            setError(
+                e instanceof Error
+                    ? e.message
+                    : 'Could not save the selected recovery strategy.'
+            )
+        } finally {
+            setProcessing(false)
         }
     }
 
@@ -958,16 +1024,160 @@ export default function RecoveryPlans() {
 
                             <div style={cardStyle}>
                                 <div style={{ marginBottom: 17 }}>
-                                    <h4 style={sectionTitle}>Recommended recovery actions</h4>
+                                    <h4 style={sectionTitle}>Recovery Strategy Options</h4>
                                     <p style={{
                                         margin: '6px 0 0',
                                         color: '#8993a5',
                                         fontSize: 12,
                                         lineHeight: 1.7,
                                     }}>
-                                        Suggested actions generated from the disruption type and
-                                        recorded simulation evidence. Review each suggestion before
-                                        adding it to your recovery plan.
+                                        RIPPLE generates possible recovery approaches using recorded
+                                        simulation evidence. Select one approach after reviewing its
+                                        evidence and outstanding validation requirements.
+                                    </p>
+                                </div>
+
+                                {strategies.length === 0 ? (
+                                    <p style={{ color: '#8993a5', fontSize: 13 }}>
+                                        No recovery strategies could be generated.
+                                    </p>
+                                ) : (
+                                    <div style={{ display: 'grid', gap: 12 }}>
+                                        {strategies.map(strategy => {
+                                            const isSelected = selectedPlan.strategy === strategy.title
+
+                                            return (
+                                                <div key={strategy.id} style={{
+                                                    padding: 15,
+                                                    border: `1px solid ${isSelected ? '#3978ed' : '#e6ebf2'}`,
+                                                    borderRadius: 10,
+                                                    background: isSelected ? '#f5f8ff' : '#fcfdff',
+                                                }}>
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        justifyContent: 'space-between',
+                                                        alignItems: 'center',
+                                                        flexWrap: 'wrap',
+                                                        gap: 10,
+                                                    }}>
+                                                        <strong style={{ color: '#253047', fontSize: 14 }}>
+                                                            {strategy.title}
+                                                        </strong>
+
+                                                        <span style={{
+                                                            padding: '4px 9px',
+                                                            borderRadius: 20,
+                                                            background: strategy.feasibility === 'needs_validation'
+                                                                ? '#fff4e5'
+                                                                : '#fef3f2',
+                                                            color: strategy.feasibility === 'needs_validation'
+                                                                ? '#b45309'
+                                                                : '#b42318',
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                        }}>
+                                                            {formatLabel(strategy.feasibility)}
+                                                        </span>
+                                                    </div>
+
+                                                    <p style={{
+                                                        margin: '10px 0',
+                                                        color: '#475467',
+                                                        fontSize: 12,
+                                                        lineHeight: 1.7,
+                                                    }}>
+                                                        {strategy.description}
+                                                    </p>
+
+                                                    <div style={{
+                                                        padding: 11,
+                                                        background: '#f1f5f9',
+                                                        borderRadius: 7,
+                                                        marginBottom: 10,
+                                                    }}>
+                                                        <p style={{
+                                                            margin: 0,
+                                                            color: '#344054',
+                                                            fontSize: 11,
+                                                            lineHeight: 1.7,
+                                                        }}>
+                                                            <strong>Simulation evidence:</strong> {strategy.evidence}
+                                                        </p>
+                                                    </div>
+
+                                                    <p style={{
+                                                        margin: '0 0 7px',
+                                                        color: '#475467',
+                                                        fontSize: 11,
+                                                        fontWeight: 700,
+                                                    }}>
+                                                        Validation required
+                                                    </p>
+
+                                                    <ul style={{
+                                                        margin: '0 0 13px',
+                                                        paddingLeft: 19,
+                                                        color: '#667085',
+                                                        fontSize: 11,
+                                                        lineHeight: 1.8,
+                                                    }}>
+                                                        {strategy.requiredChecks.map((check, index) => (
+                                                            <li key={index}>{check}</li>
+                                                        ))}
+                                                    </ul>
+
+                                                    {canCreateOrSubmit &&
+                                                        selectedPlan.approval_status === 'draft' &&
+                                                        selectedPlan.created_by === user?.id && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={processing}
+                                                                onClick={() => void selectRecoveryStrategy(strategy)}
+                                                                style={{
+                                                                    ...buttonStyle,
+                                                                    background: isSelected ? '#16845b' : '#3978ed',
+                                                                    color: '#fff',
+                                                                    borderColor: isSelected ? '#16845b' : '#3978ed',
+                                                                    opacity: processing ? 0.6 : 1,
+                                                                }}
+                                                            >
+                                                                {processing
+                                                                    ? 'Saving...'
+                                                                    : isSelected
+                                                                        ? '✓ Selected strategy'
+                                                                        : 'Select this strategy'}
+                                                            </button>
+                                                        )}
+
+                                                    {isSelected && (
+                                                        <p style={{
+                                                            margin: '10px 0 0',
+                                                            color: '#16845b',
+                                                            fontSize: 11,
+                                                            fontWeight: 600,
+                                                        }}>
+                                                            This is the strategy currently saved to this recovery plan.
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
+
+                            <div style={cardStyle}>
+                                <div style={{ marginBottom: 17 }}>
+                                    <h4 style={sectionTitle}>Suggested execution tasks</h4>
+                                    <p style={{
+                                        margin: '6px 0 0',
+                                        color: '#8993a5',
+                                        fontSize: 12,
+                                        lineHeight: 1.7,
+                                    }}>
+                                        Suggested operational tasks that can be added to the recovery
+                                        action list. These are execution tasks, not separate recovery strategies.
                                     </p>
                                 </div>
 
