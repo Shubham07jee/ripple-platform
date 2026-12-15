@@ -61,7 +61,7 @@ export function generateRecoveryRecommendations(
 
     const severityPriority: RecoveryRecommendation['priority'] =
         severity === 'critical' ? 'critical' :
-        severity === 'high' ? 'high' : 'medium'
+            severity === 'high' ? 'high' : 'medium'
 
     const add = (
         id: string,
@@ -147,7 +147,7 @@ export function generateRecoveryRecommendations(
                     'high',
                 )
             } else if (number(dependency.linked_materials) === null ||
-                       number(dependency.linked_materials) === 0) {
+                number(dependency.linked_materials) === 0) {
                 add(
                     'supplier-dependency-verification',
                     'Establish the affected material dependencies',
@@ -455,7 +455,6 @@ export function generateRecoveryRecommendations(
     return recommendations
 }
 
-
 export type RecoveryStrategy = {
     id: string
     title: string
@@ -463,25 +462,86 @@ export type RecoveryStrategy = {
     priority: 'low' | 'medium' | 'high' | 'critical'
     feasibility: 'needs_validation' | 'insufficient_data'
     evidence: string
+    evidenceScore: number
+    rank: number
+    missingEvidence: string[]
     requiredChecks: string[]
+    rankingReason: string
+}
+
+type StrategyEvidenceSignal = {
+    label: string
+    supported: boolean
 }
 
 export function generateRecoveryStrategies(
     metrics: Data,
 ): RecoveryStrategy[] {
     const disruption = object(metrics.disruption)
+    const affectedAsset = object(metrics.affected_asset)
     const dependency = object(metrics.supplier_material_dependency)
     const inventory = object(metrics.inventory_snapshot)
     const comparison = object(metrics.inventory_comparison)
     const network = object(metrics.network_impact)
-    const exposure = object(metrics.facility_exposure)
+    const networkCounts = object(metrics.network_counts)
+    const facilityRisk = object(metrics.facility_risk_assessment)
 
     const type = text(disruption.disruption_type, 'other').toLowerCase()
     const severity = text(disruption.severity, 'unknown').toLowerCase()
 
     const priority: RecoveryStrategy['priority'] =
         severity === 'critical' ? 'critical' :
-        severity === 'high' ? 'high' : 'medium'
+            severity === 'high' ? 'high' :
+                severity === 'low' ? 'low' : 'medium'
+
+    const linkedMaterials = number(dependency.linked_materials) ?? 0
+    const supplierLinks = number(dependency.link_records) ?? 0
+    const supplierInventoryRecords =
+        number(dependency.related_inventory_records) ?? 0
+
+    const inventoryRecords = number(inventory.related_records) ?? 0
+    const relatedAvailable = number(inventory.related_available)
+
+    const comparisonMaterials = array(comparison.materials)
+    const outsideStockMaterials = comparisonMaterials.filter(
+        item => (number(item.outside_exposure_available) ?? 0) > 0,
+    )
+
+    const outsideStock = outsideStockMaterials.length > 0
+    const comparisonCalculated = comparison.status === 'calculated'
+
+    const affectedRoutes = array(network.affected_routes)
+    const affectedFacilities = array(network.affected_facilities)
+    const affectedMaterials = array(network.affected_materials)
+
+    const affectedRouteCount =
+        number(network.affected_route_count) ?? affectedRoutes.length
+
+    const affectedFacilityCount =
+        number(network.affected_facility_count) ?? affectedFacilities.length
+
+    const affectedMaterialCount =
+        number(network.affected_material_count) ?? affectedMaterials.length
+
+    const totalSuppliers = number(networkCounts.suppliers) ?? 0
+    const totalFacilities = number(networkCounts.facilities) ?? 0
+    const totalRoutes = number(networkCounts.routes) ?? 0
+
+    const affectedAssetType = text(affectedAsset.type)
+
+    const affectedEntityType =
+        text(disruption.affected_entity_type, affectedAssetType)
+            .toLowerCase()
+
+    const isDirectFacilityDisruption =
+        type === 'facility_shutdown' &&
+        (
+            affectedEntityType.includes('facility') ||
+            text(affectedAsset.type).toLowerCase().includes('facility')
+        )
+
+    const facilityRiskApplicable = facilityRisk.applicable === true
+    const facilityRiskCount = number(facilityRisk.facility_count) ?? 0
 
     const strategies: RecoveryStrategy[] = []
 
@@ -490,29 +550,49 @@ export function generateRecoveryStrategies(
         title: string,
         description: string,
         evidence: string,
+        signals: StrategyEvidenceSignal[],
+        missingEvidence: string[],
         requiredChecks: string[],
-        hasSupportingEvidence: boolean,
     ) => {
+        const supportedSignals = signals.filter(
+            signal => signal.supported,
+        )
+
+        const unsupportedSignals = signals
+            .filter(signal => !signal.supported)
+            .map(signal => signal.label)
+
+        const evidenceScore = signals.length > 0
+            ? Math.round(
+                (supportedSignals.length / signals.length) * 100,
+            )
+            : 0
+
+        const allMissingEvidence = [
+            ...new Set([
+                ...unsupportedSignals,
+                ...missingEvidence,
+            ]),
+        ]
+
         strategies.push({
             id,
             title,
             description,
             priority,
-            feasibility: hasSupportingEvidence
+            feasibility: supportedSignals.length > 0
                 ? 'needs_validation'
                 : 'insufficient_data',
             evidence,
+            evidenceScore,
+            rank: 0,
+            missingEvidence: allMissingEvidence,
             requiredChecks,
+            rankingReason: signals.length === 0
+                ? 'No measurable supporting evidence was available.'
+                : `${supportedSignals.length} of ${signals.length} evidence signals are supported by recorded simulation data.`,
         })
     }
-
-    const linkedMaterials = number(dependency.linked_materials) ?? 0
-    const inventoryRecords = number(inventory.related_records) ?? 0
-    const outsideStock = array(comparison.materials).some(
-        item => (number(item.outside_exposure_available) ?? 0) > 0,
-    )
-    const affectedRoutes = array(network.affected_routes)
-    const exposedFacilities = array(exposure.facility_details)
 
     switch (type) {
         case 'supplier_failure':
@@ -520,39 +600,90 @@ export function generateRecoveryStrategies(
                 'restore-supplier',
                 'Restore supply through the affected supplier',
                 'Coordinate with the disrupted supplier to recover fulfilment and resume the existing supply relationship.',
-                `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(dependency.link_records, 'Supplier-material links')}.`,
+                `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(dependency.link_records, 'Supplier-material links')}; ${countText(dependency.related_inventory_records, 'Related supplier inventory records')}.`,
+                [
+                    {
+                        label: 'Affected supplier-material dependencies are recorded.',
+                        supported: dependency.applicable === true && linkedMaterials > 0,
+                    },
+                    {
+                        label: 'Supplier-material relationship records are available.',
+                        supported: supplierLinks > 0,
+                    },
+                    {
+                        label: 'Inventory linked to the affected supplier is recorded.',
+                        supported: supplierInventoryRecords > 0,
+                    },
+                ],
+                [
+                    'Supplier recovery status and restart date are not confirmed.',
+                    'Available supplier quantities and fulfilment capacity are unknown.',
+                    'Purchase order commitments and revised delivery dates are not verified.',
+                ],
                 [
                     'Confirm supplier recovery date and available quantities.',
                     'Verify affected purchase orders and delivery commitments.',
                     'Validate revised lead times and quality requirements.',
                 ],
-                linkedMaterials > 0,
             )
 
             add(
                 'alternative-sourcing',
                 'Shift supply to qualified alternative suppliers',
-                'Evaluate qualified alternative sources for affected materials and arrange replacement supply where commercially and operationally feasible.',
-                `${countText(dependency.linked_materials, 'Linked materials')}. Alternative supplier capacity is not recorded.`,
+                'Evaluate alternative sources for affected materials and arrange replacement supply where commercially and operationally feasible.',
+                `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(networkCounts.suppliers, 'Workspace suppliers')}. Other supplier records do not establish qualification or available capacity.`,
                 [
-                    'Identify qualified alternative suppliers.',
-                    'Confirm available quantities, pricing and delivery dates.',
+                    {
+                        label: 'Affected material requirements are identified through supplier dependencies.',
+                        supported: dependency.applicable === true && linkedMaterials > 0,
+                    },
+                    {
+                        label: 'Other supplier records exist in the workspace.',
+                        supported: totalSuppliers > 1,
+                    },
+                ],
+                [
+                    'Qualified alternative suppliers have not been established.',
+                    'Alternative supplier-material compatibility is not confirmed.',
+                    'Available quantities, pricing, capacity and delivery dates are unknown.',
+                ],
+                [
+                    'Identify qualified alternative suppliers for affected materials.',
+                    'Confirm supplier-material compatibility and available quantities.',
+                    'Verify pricing, delivery dates and quality requirements.',
                     'Obtain procurement and quality approval.',
                 ],
-                linkedMaterials > 0,
             )
 
             add(
                 'inventory-continuity',
                 'Use verified inventory to maintain operations',
                 'Assess whether existing stock outside the exposed supply or facility network can temporarily support affected operations.',
-                `${countText(inventory.related_records, 'Related inventory records')}; outside-exposure stock ${outsideStock ? 'has positive recorded quantities' : 'is not established'}.`,
+                `${countText(inventory.related_records, 'Related inventory records')}; ${outsideStockMaterials.length} materials have positive calculated outside-exposure quantities. These quantities are not confirmed transferable stock.`,
+                [
+                    {
+                        label: 'Related inventory records exist.',
+                        supported: inventoryRecords > 0,
+                    },
+                    {
+                        label: 'Inventory comparison has been calculated.',
+                        supported: comparisonCalculated,
+                    },
+                    {
+                        label: 'Positive outside-exposure quantities are recorded.',
+                        supported: outsideStock,
+                    },
+                ],
+                [
+                    'Physical stock, ownership and material usability are not verified.',
+                    'Actual demand and stock reservations may change available quantities.',
+                    'Transfer authorization and transport capacity are unknown.',
+                ],
                 [
                     'Verify physical stock and material usability.',
                     'Check reservations, ownership and actual demand.',
                     'Confirm transfer authorization and transport capacity.',
                 ],
-                outsideStock || inventoryRecords > 0,
             )
             break
 
@@ -561,28 +692,62 @@ export function generateRecoveryStrategies(
                 'facility-restoration',
                 'Restore operations at the affected facility',
                 'Assess whether the affected facility can safely resume operations after the underlying disruption is resolved.',
-                `${countText(exposure.inventory_records, 'Facility inventory records')}; ${countText(exposure.exposed_facilities, 'Exposed facilities')}.`,
+                `Direct facility disruption: ${isDirectFacilityDisruption ? 'identified' : 'not established'}; ${countText(facilityRisk.facility_count, 'Facilities in facility risk assessment')}; ${countText(inventory.related_records, 'Related inventory records')}.`,
+                [
+                    {
+                        label: 'The disrupted entity is identified as a facility.',
+                        supported: isDirectFacilityDisruption,
+                    },
+                    {
+                        label: 'Facility risk assessment contains recorded facility data.',
+                        supported: facilityRiskApplicable && facilityRiskCount > 0,
+                    },
+                    {
+                        label: 'Related inventory records are available.',
+                        supported: inventoryRecords > 0,
+                    },
+                ],
+                [
+                    'Facility safety and physical condition are not verified.',
+                    'Equipment, workforce and utility readiness are unknown.',
+                    'Production capacity and restart schedule are not recorded.',
+                ],
                 [
                     'Obtain facility safety and restart authorization.',
                     'Confirm equipment, workforce and utility readiness.',
                     'Validate production capacity and restart schedule.',
                 ],
-                number(exposure.inventory_records) !== null ||
-                    number(exposure.exposed_facilities) !== null,
             )
 
             add(
                 'facility-transfer',
                 'Shift operations or inventory to another facility',
                 'Evaluate whether another facility can temporarily support affected operations or receive protected inventory.',
-                `${exposedFacilities.length} facility exposure records; receiving capacity is not established.`,
+                `${countText(networkCounts.facilities, 'Workspace facilities')}; ${countText(inventory.related_records, 'Related inventory records')}; workspace facility count does not establish spare capacity.`,
+                [
+                    {
+                        label: 'The disrupted entity is identified as a facility.',
+                        supported: isDirectFacilityDisruption,
+                    },
+                    {
+                        label: 'Other facility records exist in the workspace.',
+                        supported: isDirectFacilityDisruption && totalFacilities > 1,
+                    },
+                    {
+                        label: 'Related inventory records are available for assessment.',
+                        supported: inventoryRecords > 0,
+                    },
+                ],
+                [
+                    'An operational alternative receiving facility is not confirmed.',
+                    'Spare production or storage capacity is unknown.',
+                    'Transfer feasibility, logistics and authorization are not verified.',
+                ],
                 [
                     'Identify an operational alternative facility.',
                     'Confirm spare production or storage capacity.',
                     'Validate material transfer, logistics and authorization.',
                 ],
-                exposedFacilities.length > 0 ||
-                    number(network.affected_facility_count) !== null,
             )
             break
 
@@ -591,26 +756,54 @@ export function generateRecoveryStrategies(
                 'transport-recovery',
                 'Recover the existing transport movement',
                 'Coordinate with the carrier to recover delayed shipments using the existing transport arrangement.',
-                `${countText(network.affected_route_count, 'Affected routes')}.`,
+                `${countText(network.affected_route_count, 'Affected routes')}; ${affectedRoutes.length} affected route records are available.`,
+                [
+                    {
+                        label: 'Affected route records are available.',
+                        supported: affectedRoutes.length > 0,
+                    },
+                    {
+                        label: 'The simulation identifies at least one affected route.',
+                        supported: affectedRouteCount > 0,
+                    },
+                ],
+                [
+                    'Actual shipment-to-route relationships are not established.',
+                    'Carrier location and revised delivery commitment are unknown.',
+                    'Shipment quantities and delivery priorities are not verified.',
+                ],
                 [
                     'Confirm actual affected shipments and locations.',
                     'Obtain a revised carrier delivery commitment.',
                     'Verify shipment priority and delivery requirements.',
                 ],
-                affectedRoutes.length > 0,
             )
 
             add(
                 'alternative-transport',
                 'Use an alternative route or transport arrangement',
                 'Evaluate alternative routes or carriers to restore material movement where the existing transport arrangement cannot meet requirements.',
-                `${affectedRoutes.length} connected route records; alternative route capacity is not confirmed.`,
+                `${affectedRoutes.length} affected route records; ${countText(networkCounts.routes, 'Workspace routes')}. Other route records do not prove alternative route availability.`,
                 [
-                    'Confirm alternative route and carrier availability.',
+                    {
+                        label: 'Affected transport routes are identified.',
+                        supported: affectedRoutes.length > 0,
+                    },
+                    {
+                        label: 'Other route records exist beyond the affected route records.',
+                        supported: totalRoutes > affectedRoutes.length,
+                    },
+                ],
+                [
+                    'Alternative route connectivity and suitability are not verified.',
+                    'Carrier availability and transport capacity are unknown.',
+                    'Cost, restrictions and revised transit time are not confirmed.',
+                ],
+                [
+                    'Identify and verify an alternative route or carrier.',
                     'Check capacity, restrictions, cost and transit time.',
                     'Confirm revised delivery commitments.',
                 ],
-                affectedRoutes.length > 0,
             )
             break
 
@@ -621,24 +814,60 @@ export function generateRecoveryStrategies(
                 'Prioritize confirmed replenishment through existing or alternative qualified suppliers.',
                 `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(inventory.related_records, 'Related inventory records')}.`,
                 [
+                    {
+                        label: 'Supplier-material dependencies are recorded.',
+                        supported: dependency.applicable === true && linkedMaterials > 0,
+                    },
+                    {
+                        label: 'Related inventory records are available.',
+                        supported: inventoryRecords > 0,
+                    },
+                    {
+                        label: 'Affected material records are identified.',
+                        supported: affectedMaterialCount > 0,
+                    },
+                ],
+                [
+                    'Actual shortage against demand is not calculated.',
+                    'Supplier availability and replenishment quantities are unknown.',
+                    'Delivery commitments and material quality are not confirmed.',
+                ],
+                [
                     'Verify actual shortage against physical stock and demand.',
                     'Confirm supplier quantities and delivery commitments.',
                     'Validate material quality and purchasing approval.',
                 ],
-                linkedMaterials > 0,
             )
 
             add(
                 'allocation',
                 'Reallocate verified available stock',
-                'Evaluate redistribution of usable inventory to the operations with the highest validated requirements.',
-                `${countText(inventory.related_records, 'Related inventory records')}; ${quantityText(inventory.related_available, 'Recorded available quantity')}.`,
+                'Evaluate redistribution of usable inventory to operations with the highest validated requirements.',
+                `${countText(inventory.related_records, 'Related inventory records')}; ${quantityText(relatedAvailable, 'Recorded related available quantity')}; ${outsideStockMaterials.length} materials have positive calculated outside-exposure quantities.`,
+                [
+                    {
+                        label: 'Related inventory records exist.',
+                        supported: inventoryRecords > 0,
+                    },
+                    {
+                        label: 'A related available inventory quantity is recorded.',
+                        supported: relatedAvailable !== null,
+                    },
+                    {
+                        label: 'Positive outside-exposure quantities are recorded.',
+                        supported: outsideStock,
+                    },
+                ],
+                [
+                    'Physical stock and reservations are not independently verified.',
+                    'Material usability and actual operational demand are unknown.',
+                    'Transfer feasibility and receiving capacity are not established.',
+                ],
                 [
                     'Verify physical stock and reservations.',
                     'Prioritize actual production and customer requirements.',
                     'Confirm transfer feasibility and receiving capacity.',
                 ],
-                inventoryRecords > 0,
             )
             break
 
@@ -647,13 +876,31 @@ export function generateRecoveryStrategies(
                 'emergency-continuity',
                 'Activate emergency business continuity',
                 'Coordinate personnel safety, site status and continuity measures with responsible teams and local authorities.',
-                `${countText(network.affected_facility_count, 'Affected facilities')}; ${countText(network.affected_route_count, 'Affected routes')}.`,
+                `${countText(network.affected_facility_count, 'Affected facilities')}; ${countText(network.affected_route_count, 'Affected routes')}; ${countText(network.affected_material_count, 'Affected materials')}.`,
+                [
+                    {
+                        label: 'Affected facilities are identified.',
+                        supported: affectedFacilityCount > 0,
+                    },
+                    {
+                        label: 'Affected routes are identified.',
+                        supported: affectedRouteCount > 0,
+                    },
+                    {
+                        label: 'Affected materials are identified.',
+                        supported: affectedMaterialCount > 0,
+                    },
+                ],
+                [
+                    'Personnel safety and emergency status are not verified.',
+                    'Site accessibility and infrastructure condition are unknown.',
+                    'Authority instructions and verified logistics status are required.',
+                ],
                 [
                     'Follow emergency-service and authority instructions.',
                     'Confirm personnel safety and site accessibility.',
                     'Obtain verified facility and logistics status.',
                 ],
-                true,
             )
             break
 
@@ -662,13 +909,31 @@ export function generateRecoveryStrategies(
                 'quality-containment',
                 'Contain affected materials and restore quality compliance',
                 'Identify and isolate affected batches before determining whether replacement, rework or release is appropriate.',
-                `${countText(dependency.linked_materials, 'Linked materials')}; batch-level traceability is not established by the simulation.`,
+                `${countText(dependency.linked_materials, 'Linked materials')}; ${countText(inventory.related_records, 'Related inventory records')}; batch-level traceability is not established by the simulation.`,
+                [
+                    {
+                        label: 'Affected supplier-material dependencies are recorded.',
+                        supported: dependency.applicable === true && linkedMaterials > 0,
+                    },
+                    {
+                        label: 'Related inventory records are available.',
+                        supported: inventoryRecords > 0,
+                    },
+                    {
+                        label: 'Affected material records are identified.',
+                        supported: affectedMaterialCount > 0,
+                    },
+                ],
+                [
+                    'Affected batches and exact quantities are not identified.',
+                    'Quality inspection results and disposition are not recorded.',
+                    'Replacement material compliance is not confirmed.',
+                ],
                 [
                     'Identify affected batches and quantities.',
                     'Obtain Quality Assurance disposition.',
                     'Verify replacement material compliance.',
                 ],
-                linkedMaterials > 0 || inventoryRecords > 0,
             )
             break
 
@@ -679,13 +944,40 @@ export function generateRecoveryStrategies(
                 'Develop a coordinated response across affected suppliers, facilities, materials and logistics based on verified operational conditions.',
                 `${countText(network.affected_facility_count, 'Affected facilities')}; ${countText(network.affected_route_count, 'Affected routes')}; ${countText(network.affected_material_count, 'Affected materials')}.`,
                 [
+                    {
+                        label: 'Affected facilities are identified.',
+                        supported: affectedFacilityCount > 0,
+                    },
+                    {
+                        label: 'Affected routes are identified.',
+                        supported: affectedRouteCount > 0,
+                    },
+                    {
+                        label: 'Affected materials are identified.',
+                        supported: affectedMaterialCount > 0,
+                    },
+                ],
+                [
+                    'The complete operational impact requires verification.',
+                    'Available resources and operational constraints are unknown.',
+                    'Cross-functional recovery approvals are outstanding.',
+                ],
+                [
                     'Confirm the actual operational impact.',
                     'Identify available resources and constraints.',
                     'Obtain operational, procurement and logistics approval.',
                 ],
-                true,
             )
     }
 
-    return strategies
+    // Rank by recorded evidence coverage only.
+    // This is not a prediction of recovery success or feasibility.
+    strategies.sort(
+        (a, b) => b.evidenceScore - a.evidenceScore,
+    )
+
+    return strategies.map((strategy, index) => ({
+        ...strategy,
+        rank: index + 1,
+    }))
 }

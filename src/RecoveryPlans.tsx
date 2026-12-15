@@ -1076,7 +1076,9 @@ export default function RecoveryPlans() {
                                                             fontSize: 10,
                                                             fontWeight: 700,
                                                         }}>
-                                                            {formatLabel(strategy.feasibility)}
+                                                            {strategy.feasibility === 'needs_validation'
+                                                                ? 'Needs validation'
+                                                                : 'Insufficient evidence'}
                                                         </span>
                                                     </div>
 
@@ -1104,6 +1106,105 @@ export default function RecoveryPlans() {
                                                             <strong>Simulation evidence:</strong> {strategy.evidence}
                                                         </p>
                                                     </div>
+
+                                                    {/* Evidence coverage and ranking */}
+                                                    <div style={{
+                                                        display: 'grid',
+                                                        gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                                                        gap: 10,
+                                                        marginBottom: 12,
+                                                    }}>
+                                                        <div style={{
+                                                            padding: 11,
+                                                            borderRadius: 8,
+                                                            background: '#f1f5f9',
+                                                        }}>
+                                                            <div style={{
+                                                                color: '#667085',
+                                                                fontSize: 10,
+                                                                fontWeight: 600,
+                                                            }}>
+                                                                EVIDENCE RANK
+                                                            </div>
+                                                            <div style={{
+                                                                marginTop: 4,
+                                                                color: '#253047',
+                                                                fontSize: 19,
+                                                                fontWeight: 700,
+                                                            }}>
+                                                                #{strategy.rank}
+                                                            </div>
+                                                        </div>
+
+                                                        <div style={{
+                                                            padding: 11,
+                                                            borderRadius: 8,
+                                                            background: '#f1f5f9',
+                                                        }}>
+                                                            <div style={{
+                                                                color: '#667085',
+                                                                fontSize: 10,
+                                                                fontWeight: 600,
+                                                            }}>
+                                                                EVIDENCE COVERAGE
+                                                            </div>
+                                                            <div style={{
+                                                                marginTop: 4,
+                                                                color: '#253047',
+                                                                fontSize: 19,
+                                                                fontWeight: 700,
+                                                            }}>
+                                                                {strategy.evidenceScore}%
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <div style={{
+                                                        padding: 11,
+                                                        borderRadius: 7,
+                                                        background: '#eff6ff',
+                                                        marginBottom: 12,
+                                                    }}>
+                                                        <p style={{
+                                                            margin: 0,
+                                                            color: '#344054',
+                                                            fontSize: 11,
+                                                            lineHeight: 1.7,
+                                                        }}>
+                                                            <strong>Why this ranking?</strong>{' '}
+                                                            {strategy.rankingReason}
+                                                        </p>
+                                                    </div>
+
+                                                    {strategy.missingEvidence.length > 0 && (
+                                                        <div style={{
+                                                            padding: 11,
+                                                            borderRadius: 7,
+                                                            background: '#fff7ed',
+                                                            marginBottom: 12,
+                                                        }}>
+                                                            <p style={{
+                                                                margin: '0 0 7px',
+                                                                color: '#9a3412',
+                                                                fontSize: 11,
+                                                                fontWeight: 700,
+                                                            }}>
+                                                                Missing evidence
+                                                            </p>
+
+                                                            <ul style={{
+                                                                margin: 0,
+                                                                paddingLeft: 19,
+                                                                color: '#7c2d12',
+                                                                fontSize: 11,
+                                                                lineHeight: 1.8,
+                                                            }}>
+                                                                {strategy.missingEvidence.map((item, index) => (
+                                                                    <li key={index}>{item}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
 
                                                     <p style={{
                                                         margin: '0 0 7px',
