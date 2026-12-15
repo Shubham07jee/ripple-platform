@@ -40,7 +40,6 @@ export function generateRecoveryRecommendations(
 ): RecoveryRecommendation[] {
     const disruption = object(metrics.disruption)
     const inventory = object(metrics.inventory_snapshot)
-    const exposure = object(metrics.facility_exposure)
     const dependency = object(metrics.supplier_material_dependency)
     const network = object(metrics.network_impact)
     const comparison = object(metrics.inventory_comparison)
@@ -52,10 +51,30 @@ export function generateRecoveryRecommendations(
     const assetName = text(asset.name, 'the affected asset')
 
     const linkedMaterials = array(dependency.linked_material_details)
-    const exposedFacilities = array(exposure.facility_details)
     const affectedRoutes = array(network.affected_routes)
+    const affectedFacilities = array(network.affected_facilities)
     const affectedMaterials = array(network.affected_materials)
     const comparisonMaterials = array(comparison.materials)
+
+    const affectedAssetType = text(
+        asset.type,
+        text(disruption.affected_entity_type),
+    ).toLowerCase()
+
+    const isFacilityDisruption =
+        type === 'facility_shutdown' ||
+        affectedAssetType.includes('facility')
+
+    const outsideStockField = isFacilityDisruption
+        ? 'workspace_outside_facility_available'
+        : 'outside_exposure_available'
+
+    const outsideStockLabel = isFacilityDisruption
+        ? 'recorded stock outside affected facilities'
+        : 'recorded stock outside the exposure match'
+
+    const outsideStockAvailable = (item: Data) =>
+        number(item[outsideStockField]) ?? 0
 
     const recommendations: RecoveryRecommendation[] = []
 
@@ -146,8 +165,10 @@ export function generateRecoveryRecommendations(
                     'Validate demand, reservations, physical stock and material criticality.',
                     'high',
                 )
-            } else if (number(dependency.linked_materials) === null ||
-                number(dependency.linked_materials) === 0) {
+            } else if (
+                number(dependency.linked_materials) === null ||
+                number(dependency.linked_materials) === 0
+            ) {
                 add(
                     'supplier-dependency-verification',
                     'Establish the affected material dependencies',
@@ -175,8 +196,8 @@ export function generateRecoveryRecommendations(
                 add(
                     'inventory-reallocation-assessment',
                     'Assess inventory available outside supplier exposure',
-                    'Review the material-level stock comparison and identify whether inventory outside the exposed facilities could support affected operations.',
-                    'The simulation identifies recorded inventory outside the exposed facilities for one or more materials.',
+                    'Review the material-level stock comparison and identify whether inventory outside the exposed network could support affected operations.',
+                    'The simulation identifies recorded inventory outside the exposure match for one or more materials.',
                     `${comparisonMaterials.length} material comparison records are available.`,
                     'Confirm physical stock, reservations, ownership, material usability and transfer feasibility. Outside stock is not automatically transferable.',
                     'high',
@@ -185,6 +206,7 @@ export function generateRecoveryRecommendations(
 
             break
         }
+
         case 'facility_shutdown': {
             add(
                 'facility-safety',
@@ -212,9 +234,9 @@ export function generateRecoveryRecommendations(
                 add(
                     'alternative-facility-stock',
                     'Evaluate inventory outside affected facilities',
-                    'Review the workspace inventory comparison to identify materials with recorded stock outside the exposed facilities.',
-                    'The simulation contains a material-level comparison of exposed and outside inventory.',
-                    `${comparisonMaterials.length} material comparison records. ${comparisonMaterials.filter(item => (number(item.outside_exposure_available) ?? 0) > 0).length} have positive recorded outside-exposure availability.`,
+                    'Review the workspace inventory comparison to identify materials with recorded stock outside the affected facility.',
+                    'The simulation contains a material-level comparison of affected-facility and workspace inventory.',
+                    `${comparisonMaterials.length} material comparison records. ${comparisonMaterials.filter(item => outsideStockAvailable(item) > 0).length} have positive ${outsideStockLabel}.`,
                     'Confirm stock usability, reservations, transport, authorization and receiving capacity. This is an assessment opportunity, not a confirmed transfer.',
                     'high',
                 )
@@ -234,7 +256,6 @@ export function generateRecoveryRecommendations(
 
             break
         }
-
 
         case 'transport_delay': {
             add(
@@ -283,22 +304,32 @@ export function generateRecoveryRecommendations(
                 severityPriority,
             )
 
-            if (linkedMaterials.length > 0 || affectedMaterials.length > 0) {
-                const materials = linkedMaterials.length > 0 ? linkedMaterials : affectedMaterials
-
+            if (linkedMaterials.length > 0) {
                 add(
                     'supplier-replenishment-assessment',
                     'Assess supplier replenishment options',
-                    `Contact the recorded suppliers and review replenishment options for: ${materialNames(materials) || 'Affected materials'}.`,
-                    'The simulation contains material and supplier dependency information.',
-                    `${materials.length} material details are available.`,
+                    `Contact the recorded suppliers and review replenishment options for: ${materialNames(linkedMaterials) || 'Affected materials'}.`,
+                    'The simulation contains recorded supplier-material dependency information.',
+                    `${linkedMaterials.length} linked material details are available.`,
                     'Confirm supplier capacity, quality, quantity, price and delivery dates. Do not assume replenishment is available.',
+                    'high',
+                )
+            } else if (affectedMaterials.length > 0) {
+                add(
+                    'material-source-assessment',
+                    'Identify and assess material sourcing options',
+                    `Identify approved sources and replenishment options for: ${materialNames(affectedMaterials) || 'Affected materials'}.`,
+                    'The simulation identifies affected materials, but does not establish recorded supplier relationships.',
+                    `${affectedMaterials.length} affected material details are available. Supplier availability is not established.`,
+                    'Verify approved suppliers, capacity, quality, quantity, price and delivery dates before relying on replenishment.',
                     'high',
                 )
             }
 
-            if (number(inventory.related_available) !== null &&
-                number(inventory.related_available)! > 0) {
+            if (
+                number(inventory.related_available) !== null &&
+                number(inventory.related_available)! > 0
+            ) {
                 add(
                     'stock-reallocation-assessment',
                     'Assess stock reallocation and priority distribution',
@@ -329,7 +360,7 @@ export function generateRecoveryRecommendations(
                 'Coordinate emergency response and personnel safety',
                 'Follow organizational emergency procedures, verify personnel safety and obtain confirmed site conditions from responsible teams.',
                 'A natural disaster is recorded.',
-                `${countText(exposure.exposed_facilities, 'Exposed facilities')} · ${countText(network.affected_route_count, 'Affected routes')}.`,
+                `${facilityNames(affectedFacilities) || countText(network.affected_facility_count, 'Network-affected facilities')} · ${countText(network.affected_route_count, 'Affected routes')}.`,
                 'Follow local authority and emergency-service instructions. This simulation is not a safety assessment.',
                 'critical',
             )
@@ -339,7 +370,7 @@ export function generateRecoveryRecommendations(
                 'Assess facility and route continuity',
                 'Contact affected facility and logistics teams to establish which locations and transport connections remain operational.',
                 'The simulation contains network relationship information.',
-                `${facilityNames(exposedFacilities) || countText(network.affected_facility_count, 'Affected facilities')} · ${routeNames(affectedRoutes) || countText(network.affected_route_count, 'Affected routes')}.`,
+                `${facilityNames(affectedFacilities) || countText(network.affected_facility_count, 'Network-affected facilities')} · ${routeNames(affectedRoutes) || countText(network.affected_route_count, 'Affected routes')}.`,
                 'Confirm current operating conditions, access restrictions and logistics availability directly.',
                 severityPriority,
             )
@@ -503,16 +534,30 @@ export function generateRecoveryStrategies(
     const relatedAvailable = number(inventory.related_available)
 
     const comparisonMaterials = array(comparison.materials)
-    const outsideStockMaterials = comparisonMaterials.filter(
-        item => (number(item.outside_exposure_available) ?? 0) > 0,
-    )
-
-    const outsideStock = outsideStockMaterials.length > 0
-    const comparisonCalculated = comparison.status === 'calculated'
 
     const affectedRoutes = array(network.affected_routes)
     const affectedFacilities = array(network.affected_facilities)
     const affectedMaterials = array(network.affected_materials)
+
+    const affectedAssetType = text(
+        affectedAsset.type,
+        text(disruption.affected_entity_type),
+    ).toLowerCase()
+
+    const isFacilityDisruption =
+        type === 'facility_shutdown' ||
+        affectedAssetType.includes('facility')
+
+    const outsideStockField = isFacilityDisruption
+        ? 'workspace_outside_facility_available'
+        : 'outside_exposure_available'
+
+    const outsideStockMaterials = comparisonMaterials.filter(
+        item => (number(item[outsideStockField]) ?? 0) > 0,
+    )
+
+    const outsideStock = outsideStockMaterials.length > 0
+    const comparisonCalculated = comparison.status === 'calculated'
 
     const affectedRouteCount =
         number(network.affected_route_count) ?? affectedRoutes.length
@@ -527,18 +572,9 @@ export function generateRecoveryStrategies(
     const totalFacilities = number(networkCounts.facilities) ?? 0
     const totalRoutes = number(networkCounts.routes) ?? 0
 
-    const affectedAssetType = text(affectedAsset.type)
-
-    const affectedEntityType =
-        text(disruption.affected_entity_type, affectedAssetType)
-            .toLowerCase()
-
     const isDirectFacilityDisruption =
         type === 'facility_shutdown' &&
-        (
-            affectedEntityType.includes('facility') ||
-            text(affectedAsset.type).toLowerCase().includes('facility')
-        )
+        affectedAssetType.includes('facility')
 
     const facilityRiskApplicable = facilityRisk.applicable === true
     const facilityRiskCount = number(facilityRisk.facility_count) ?? 0
@@ -658,7 +694,7 @@ export function generateRecoveryStrategies(
             add(
                 'inventory-continuity',
                 'Use verified inventory to maintain operations',
-                'Assess whether existing stock outside the exposed supply or facility network can temporarily support affected operations.',
+                'Assess whether existing stock outside the exposed supply network can temporarily support affected operations.',
                 `${countText(inventory.related_records, 'Related inventory records')}; ${outsideStockMaterials.length} materials have positive calculated outside-exposure quantities. These quantities are not confirmed transferable stock.`,
                 [
                     {
@@ -686,6 +722,7 @@ export function generateRecoveryStrategies(
                 ],
             )
             break
+
         case 'facility_shutdown':
             add(
                 'facility-restoration',
