@@ -1,3 +1,4 @@
+
 export type RecoveryRecommendation = {
     id: string
     title: string
@@ -21,10 +22,17 @@ const number = (value: unknown): number | null =>
 const text = (value: unknown, fallback = ''): string =>
     typeof value === 'string' ? value : fallback
 
+const array = (value: unknown): Data[] =>
+    Array.isArray(value) ? value.map(object) : []
 
 const countText = (value: unknown, label: string): string => {
     const count = number(value)
     return count === null ? `${label}: not recorded` : `${label}: ${count}`
+}
+
+const quantityText = (value: unknown, label: string): string => {
+    const quantity = number(value)
+    return quantity === null ? `${label}: not recorded` : `${label}: ${quantity}`
 }
 
 export function generateRecoveryRecommendations(
@@ -37,12 +45,24 @@ export function generateRecoveryRecommendations(
     const network = object(metrics.network_impact)
     const comparison = object(metrics.inventory_comparison)
     const asset = object(metrics.affected_asset)
+    const counts = object(metrics.network_counts)
 
-    const type = text(disruption.disruption_type, 'other')
+    const type = text(disruption.disruption_type, 'other').toLowerCase()
     const severity = text(disruption.severity, 'unknown').toLowerCase()
     const assetName = text(asset.name, 'the affected asset')
 
+    const linkedMaterials = array(dependency.linked_material_details)
+    const exposedFacilities = array(exposure.facility_details)
+    const affectedRoutes = array(network.affected_routes)
+    const affectedMaterials = array(network.affected_materials)
+    const comparisonMaterials = array(comparison.materials)
+
     const recommendations: RecoveryRecommendation[] = []
+
+    const severityPriority: RecoveryRecommendation['priority'] =
+        severity === 'critical' ? 'critical' :
+        severity === 'high' ? 'high' : 'medium'
+
     const add = (
         id: string,
         title: string,
@@ -52,243 +72,382 @@ export function generateRecoveryRecommendations(
         confirmation: string,
         priority: RecoveryRecommendation['priority'] = 'high',
     ) => {
+        if (recommendations.some(item => item.id === id)) return
+
         recommendations.push({
             id,
             title,
             description,
+            priority,
             reason,
             evidence,
             confirmation,
-            priority,
         })
     }
 
-    const severityPriority =
-        severity === 'critical' ? 'critical' :
-        severity === 'high' ? 'high' : 'medium'
-
-    const available = number(inventory.related_available)
-    const relatedRecords = number(inventory.related_records)
-    const linkedMaterials = number(dependency.linked_materials)
-    const exposedFacilities = number(exposure.exposed_facilities)
-    const affectedRoutes = number(network.affected_route_count)
-    const affectedMaterials = number(network.affected_material_count)
-
     const inventoryEvidence = [
-        countText(relatedRecords, 'Related inventory records'),
-        countText(available, 'Related available quantity'),
+        countText(inventory.related_records, 'Related inventory records'),
+        quantityText(inventory.related_on_hand, 'On-hand quantity'),
+        quantityText(inventory.related_reserved, 'Reserved quantity'),
+        quantityText(inventory.related_available, 'Recorded available quantity'),
     ].join(' · ')
+
+    const materialNames = (items: Data[]) =>
+        items
+            .map(item => text(item.material_name ?? item.name))
+            .filter(Boolean)
+            .slice(0, 8)
+            .join(', ')
+
+    const facilityNames = (items: Data[]) =>
+        items
+            .map(item => text(item.facility_name ?? item.name))
+            .filter(Boolean)
+            .slice(0, 8)
+            .join(', ')
+
+    const routeNames = (items: Data[]) =>
+        items
+            .map(item => text(item.name))
+            .filter(Boolean)
+            .slice(0, 8)
+            .join(', ')
+
+    // First response is relevant to every disruption.
+    add(
+        'confirm-disruption',
+        'Confirm the disruption and operational impact',
+        `Verify the current situation involving ${assetName}, establish its operational impact, identify responsible contacts and record the expected duration.`,
+        'Every recovery decision must begin with verified disruption information.',
+        `${text(disruption.name, 'Disruption name unavailable')} · Severity: ${severity} · Affected asset: ${assetName}.`,
+        'Obtain confirmation from the responsible operational team before committing to recovery actions.',
+        severityPriority,
+    )
 
     switch (type) {
         case 'supplier_failure': {
             add(
-                'supplier-contact',
-                'Contact and assess the affected supplier',
-                `Confirm the cause, scope, expected duration, and current fulfilment status of the disruption involving ${assetName}.`,
-                'A supplier failure is recorded for this simulation.',
-                `${text(disruption.name, 'Supplier disruption')} · ${countText(linkedMaterials, 'Linked materials')} · ${inventoryEvidence}`,
-                'Obtain a confirmed supplier update before changing procurement commitments.',
+                'supplier-status',
+                'Obtain a supplier recovery commitment',
+                'Contact the affected supplier to establish the cause, affected orders, remaining fulfilment capability and realistic resumption date.',
+                'The simulation records a supplier disruption.',
+                `${countText(dependency.linked_materials, 'Linked materials')} · ${countText(dependency.link_records, 'Supplier-material links')} · ${inventoryEvidence}`,
+                'Obtain a confirmed supply commitment and revised delivery schedule.',
                 severityPriority,
             )
 
-            if (linkedMaterials !== null && linkedMaterials > 0) {
+            if (linkedMaterials.length > 0) {
                 add(
-                    'material-exposure-review',
-                    'Review materials dependent on this supplier',
-                    'Identify which linked materials are operationally critical and check their current stock, reservations, and near-term demand.',
-                    'The simulation contains supplier-to-material relationship records.',
-                    `${linkedMaterials} linked materials; ${countText(dependency.related_inventory_records, 'Related inventory records')}.`,
-                    'Validate demand, stock accuracy, and whether recorded inventory is usable.',
+                    'material-dependency-review',
+                    'Prioritize exposed materials',
+                    `Review the operational importance and stock position of these recorded materials: ${materialNames(linkedMaterials) || 'Linked materials'}.`,
+                    'The simulation contains supplier-to-material dependency records.',
+                    `${linkedMaterials.length} linked material details are available. ${countText(dependency.related_inventory_records, 'Related inventory records')}.`,
+                    'Validate demand, reservations, physical stock and material criticality.',
+                    'high',
+                )
+            } else if (number(dependency.linked_materials) === null ||
+                       number(dependency.linked_materials) === 0) {
+                add(
+                    'supplier-dependency-verification',
+                    'Establish the affected material dependencies',
+                    'Verify which materials, purchase orders and incoming supplies actually depend on the affected supplier.',
+                    'The available simulation does not establish a usable material dependency breakdown.',
+                    countText(dependency.linked_materials, 'Linked materials'),
+                    'Confirm supplier-material and purchase-order relationships before estimating supply exposure.',
                     'high',
                 )
             }
 
             add(
-                'alternate-source-validation',
-                'Validate alternative supply options',
-                'Check whether qualified alternative suppliers can provide the affected materials, then verify capacity, quality, lead time, and commercial terms.',
-                'Supplier continuity may require another source, but this simulation does not establish that an alternative supplier is available.',
-                'No alternative supplier is assumed or automatically selected.',
-                'Procurement must confirm an approved alternative before reallocating orders.',
+                'alternative-supplier-assessment',
+                'Assess alternative supplier options',
+                'Identify qualified alternative suppliers for the affected materials and request quotations, available quantities, quality documentation and delivery commitments.',
+                'An alternative supply source may reduce dependency on the disrupted supplier.',
+                `Recorded supplier-material links: ${countText(dependency.linked_materials, 'Linked materials')}. No alternative supplier capacity is confirmed by this simulation.`,
+                'Procurement must validate supplier qualification, capacity, price, quality and delivery before switching supply.',
                 'high',
             )
+
+            if (comparisonMaterials.some(item =>
+                (number(item.outside_exposure_available) ?? 0) > 0
+            )) {
+                add(
+                    'inventory-reallocation-assessment',
+                    'Assess inventory available outside supplier exposure',
+                    'Review the material-level stock comparison and identify whether inventory outside the exposed facilities could support affected operations.',
+                    'The simulation identifies recorded inventory outside the exposed facilities for one or more materials.',
+                    `${comparisonMaterials.length} material comparison records are available.`,
+                    'Confirm physical stock, reservations, ownership, material usability and transfer feasibility. Outside stock is not automatically transferable.',
+                    'high',
+                )
+            }
+
             break
         }
 
         case 'facility_shutdown': {
             add(
-                'facility-status',
-                'Confirm facility safety and operating status',
-                `Contact the responsible facility team and establish whether ${assetName} is safe, accessible, and capable of operating.`,
+                'facility-safety',
+                'Verify facility safety and operating conditions',
+                `Confirm whether ${assetName} is safe, accessible and authorized to resume operations.`,
                 'A facility shutdown is recorded.',
-                `${countText(exposedFacilities, 'Exposed facilities')} · ${countText(exposure.inventory_records, 'Inventory records at exposed facilities')}.`,
-                'Do not resume operations or move stock until site conditions and authorization are confirmed.',
+                `${countText(exposure.inventory_records, 'Facility inventory records')} · ${countText(exposure.exposed_facilities, 'Exposed facilities')}.`,
+                'Obtain authorization from the responsible facility and safety teams before resuming operations or moving inventory.',
                 severityPriority,
             )
 
-            if (exposedFacilities !== null && exposedFacilities > 0) {
+            if (exposedFacilities.length > 0) {
                 add(
-                    'inventory-relocation-review',
-                    'Assess inventory held at the affected facility',
-                    'Review affected materials, on-hand quantities, reservations, and storage condition. Identify whether any stock requires protection or controlled relocation.',
-                    'The simulation identified facility inventory exposure.',
-                    `${countText(exposure.inventory_records, 'Exposed inventory records')} · ${countText(exposure.total_available, 'Recorded available quantity')}.`,
-                    'Confirm physical stock, ownership, transport capacity, and receiving-site capacity before transfer.',
+                    'facility-inventory-protection',
+                    'Protect and assess exposed inventory',
+                    `Review stock held at the affected or exposed facilities: ${facilityNames(exposedFacilities) || 'Exposed facilities'}. Identify materials requiring protection, inspection or controlled relocation.`,
+                    'The simulation identifies facilities holding related inventory.',
+                    `${exposedFacilities.length} facility exposure records are available. ${quantityText(exposure.total_available, 'Recorded available quantity')}.`,
+                    'Verify physical stock, storage conditions, reservations and receiving-site capacity before relocation.',
                     'high',
                 )
             }
 
-            if (Array.isArray(comparison.materials) && comparison.materials.length > 0) {
+            if (comparisonMaterials.length > 0) {
                 add(
-                    'outside-inventory-review',
-                    'Review inventory outside the exposed facilities',
-                    'Compare recorded stock outside the affected facilities with operational requirements before considering redistribution.',
-                    'The simulation includes a material-level inventory comparison.',
-                    `${comparison.materials.length} material comparison records are available.`,
-                    'Outside inventory is not automatically transferable or unreserved; verify it with the relevant teams.',
+                    'alternative-facility-stock',
+                    'Evaluate inventory outside affected facilities',
+                    'Review the workspace inventory comparison to identify materials with recorded stock outside the exposed facilities.',
+                    'The simulation contains a material-level comparison of exposed and outside inventory.',
+                    `${comparisonMaterials.length} material comparison records. ${comparisonMaterials.filter(item => (number(item.outside_exposure_available) ?? 0) > 0).length} have positive recorded outside-exposure availability.`,
+                    'Confirm stock usability, reservations, transport, authorization and receiving capacity. This is an assessment opportunity, not a confirmed transfer.',
                     'high',
                 )
             }
+
+            if (affectedRoutes.length > 0) {
+                add(
+                    'facility-logistics-review',
+                    'Assess logistics connections to the affected facility',
+                    `Review connected routes involving ${routeNames(affectedRoutes) || 'the affected facility'} and determine whether inbound or outbound movements require adjustment.`,
+                    'The simulation identifies connected transport routes.',
+                    `${affectedRoutes.length} connected route records are available.`,
+                    'Verify actual shipment relationships, route operation, transport capacity and revised delivery commitments.',
+                    'high',
+                )
+            }
+
             break
         }
 
         case 'transport_delay': {
             add(
-                'route-status',
-                'Verify the affected transport route',
-                'Contact the transport provider and confirm the delay cause, current shipment status, restrictions, and revised delivery commitment.',
-                'A transport delay is recorded for this disruption.',
-                `${countText(affectedRoutes, 'Affected routes')} · ${countText(network.affected_facility_count, 'Connected facilities')}.`,
-                'Confirm actual shipment-to-route relationships separately; the simulation does not establish shipment-level impact.',
+                'transport-confirmation',
+                'Confirm shipment and transport status',
+                'Contact the transport provider to establish shipment location, delay cause, restrictions and revised delivery commitment.',
+                'A transport delay is recorded.',
+                `${countText(network.affected_route_count, 'Affected routes')} · ${countText(network.affected_facility_count, 'Connected facilities')}.`,
+                'Verify shipment-to-route relationships independently; connected routes do not prove that a specific shipment is affected.',
                 severityPriority,
             )
 
-            if (Array.isArray(network.affected_routes) && network.affected_routes.length > 0) {
+            if (affectedRoutes.length > 0) {
                 add(
-                    'route-alternative-review',
-                    'Evaluate alternative transport arrangements',
-                    'Review the affected route endpoints and ask logistics providers to validate feasible alternative routes or modes.',
+                    'alternative-route-assessment',
+                    'Assess alternative transport routes',
+                    `Request feasible alternative route or transport-mode proposals for the affected connections: ${routeNames(affectedRoutes) || 'Affected routes'}.`,
                     'The simulation identifies routes connected to the disrupted network.',
-                    `${network.affected_routes.length} affected route records are available.`,
-                    'Do not reroute shipments until availability, capacity, cost, restrictions, and delivery commitments are confirmed.',
+                    `${affectedRoutes.length} affected route records are available.`,
+                    'Confirm carrier availability, route capacity, restrictions, cost, transit time and delivery commitments before rerouting.',
                     'high',
                 )
             }
+
+            add(
+                'delivery-prioritization',
+                'Prioritize delayed material deliveries',
+                'Identify critical materials, customer commitments and production requirements that depend on delayed deliveries. Prepare a revised delivery priority proposal.',
+                'A transport disruption may require coordination across affected deliveries.',
+                `${countText(network.affected_material_count, 'Affected materials')} · ${countText(network.affected_facility_count, 'Connected facilities')}.`,
+                'Validate actual orders, demand, shipment quantities and contractual commitments before changing priorities.',
+                'high',
+            )
+
             break
         }
 
         case 'material_shortage': {
             add(
                 'shortage-validation',
-                'Validate the material shortage',
-                'Confirm the physical stock, reserved quantity, open demand, affected production requirements, and shortage duration.',
+                'Verify the material shortage',
+                'Reconcile physical stock, system quantities, reservations, open orders, demand and production requirements to establish the actual shortage.',
                 'A material shortage is recorded.',
-                `${countText(relatedRecords, 'Related inventory records')} · ${countText(inventory.related_on_hand, 'Related on-hand quantity')} · ${countText(inventory.related_reserved, 'Related reserved quantity')} · ${countText(available, 'Related available quantity')}.`,
-                'Reconcile system quantities with physical stock and current demand before allocation.',
+                inventoryEvidence,
+                'Do not allocate stock based only on recorded available quantity. Confirm usable physical stock and actual demand.',
                 severityPriority,
             )
 
-            if (linkedMaterials !== null && linkedMaterials > 0) {
+            if (linkedMaterials.length > 0 || affectedMaterials.length > 0) {
+                const materials = linkedMaterials.length > 0 ? linkedMaterials : affectedMaterials
+
                 add(
-                    'shortage-supplier-review',
-                    'Review suppliers linked to the affected material',
-                    'Contact the recorded suppliers to confirm available supply, open orders, quality status, and realistic replenishment commitments.',
-                    'Supplier-material relationships are present in the simulation evidence.',
-                    `${linkedMaterials} linked materials are recorded.`,
-                    'Confirm supplier capacity and delivery commitments directly; no replenishment date is predicted.',
+                    'supplier-replenishment-assessment',
+                    'Assess supplier replenishment options',
+                    `Contact the recorded suppliers and review replenishment options for: ${materialNames(materials) || 'Affected materials'}.`,
+                    'The simulation contains material and supplier dependency information.',
+                    `${materials.length} material details are available.`,
+                    'Confirm supplier capacity, quality, quantity, price and delivery dates. Do not assume replenishment is available.',
                     'high',
                 )
             }
 
-            add(
-                'stock-allocation',
-                'Prepare a priority-based stock allocation',
-                'Identify critical customers, orders, and production requirements, then prepare an allocation proposal for approval.',
-                'A shortage may require prioritizing limited available stock.',
-                inventoryEvidence,
-                'Allocation must account for reservations, contractual commitments, and verified demand.',
-                'high',
-            )
+            if (number(inventory.related_available) !== null &&
+                number(inventory.related_available)! > 0) {
+                add(
+                    'stock-reallocation-assessment',
+                    'Assess stock reallocation and priority distribution',
+                    'Prepare a stock allocation proposal based on critical demand, production requirements and customer commitments.',
+                    'The simulation records a positive related available inventory quantity.',
+                    `${quantityText(inventory.related_available, 'Recorded available quantity')} · ${countText(inventory.related_records, 'Related records')}.`,
+                    'Validate physical stock, reservations, material quality, location and transfer feasibility before allocation.',
+                    'high',
+                )
+            } else {
+                add(
+                    'shortage-contingency',
+                    'Prepare a shortage contingency plan',
+                    'Assess production rescheduling, demand prioritization and confirmed replenishment opportunities while the shortage is investigated.',
+                    'No positive related available quantity is established by the current simulation evidence.',
+                    inventoryEvidence,
+                    'Confirm demand, production flexibility and replenishment commitments before implementing changes.',
+                    'high',
+                )
+            }
+
             break
         }
 
         case 'natural_disaster': {
             add(
-                'disaster-safety',
-                'Verify personnel safety and site conditions',
-                'Follow the organizationâ€™s emergency procedures, confirm personnel safety, and obtain verified facility status before operational decisions.',
+                'emergency-response',
+                'Coordinate emergency response and personnel safety',
+                'Follow organizational emergency procedures, verify personnel safety and obtain confirmed site conditions from responsible teams.',
                 'A natural disaster is recorded.',
-                `${countText(exposedFacilities, 'Exposed facilities')} · ${countText(affectedRoutes, 'Affected routes')}.`,
-                'Use verified emergency and local authority information; do not rely on this simulation for safety decisions.',
+                `${countText(exposure.exposed_facilities, 'Exposed facilities')} · ${countText(network.affected_route_count, 'Affected routes')}.`,
+                'Follow local authority and emergency-service instructions. This simulation is not a safety assessment.',
                 'critical',
             )
 
             add(
-                'disaster-network-review',
-                'Assess affected facilities and connected routes',
-                'Contact facility and logistics teams to establish which locations and transport connections are operational, restricted, or inaccessible.',
-                'The simulation contains facility and route exposure information.',
-                `${countText(exposedFacilities, 'Exposed facilities')} · ${countText(affectedRoutes, 'Affected routes')} · ${countText(affectedMaterials, 'Affected materials')}.`,
-                'Confirm current conditions directly before resuming operations or arranging transfers.',
+                'network-continuity-assessment',
+                'Assess facility and route continuity',
+                'Contact affected facility and logistics teams to establish which locations and transport connections remain operational.',
+                'The simulation contains network relationship information.',
+                `${facilityNames(exposedFacilities) || countText(network.affected_facility_count, 'Affected facilities')} · ${routeNames(affectedRoutes) || countText(network.affected_route_count, 'Affected routes')}.`,
+                'Confirm current operating conditions, access restrictions and logistics availability directly.',
                 severityPriority,
             )
+
+            if (comparisonMaterials.length > 0) {
+                add(
+                    'disaster-inventory-protection',
+                    'Assess inventory protection and relocation requirements',
+                    'Identify exposed inventory and evaluate whether verified stock outside affected locations can support continuity.',
+                    'The simulation includes material-level inventory comparison evidence.',
+                    `${comparisonMaterials.length} material comparison records are available.`,
+                    'Confirm safety, stock usability, reservations, transport and receiving capacity before moving stock.',
+                    'high',
+                )
+            }
+
             break
         }
 
         case 'quality_issue': {
             add(
                 'quality-containment',
-                'Contain potentially affected material',
-                'Work with Quality Assurance to identify affected material, batches, receipts, and locations. Apply the organizationâ€™s approved hold or quarantine procedure where warranted.',
-                'A quality issue is recorded, but affected batches and quantities are not established by this assessment.',
+                'Contain potentially affected materials',
+                'Coordinate with Quality Assurance to identify affected batches, receipts and locations. Apply approved quarantine or hold procedures where warranted.',
+                'A quality issue is recorded, but the simulation does not establish affected batches or quantities.',
                 `${assetName} · ${inventoryEvidence}`,
-                'QA must identify the affected lots and authorize any release, rework, return, or disposal.',
+                'QA must identify affected lots and authorize release, rework, return or disposal.',
                 severityPriority,
             )
 
             add(
                 'quality-traceability',
-                'Investigate quality traceability and supplier records',
-                'Review inspection results, certificates, supplier records, receiving documents, and downstream usage to establish the scope of the issue.',
-                'The recorded disruption requires a verified quality investigation.',
-                `${countText(dependency.linked_materials, 'Linked materials')} · ${countText(dependency.link_records, 'Supplier-material link records')}.`,
-                'Batch-level traceability and affected quantities must be verified from quality and operational records.',
+                'Investigate supplier and material traceability',
+                'Review inspection records, supplier documentation, certificates, receiving records and downstream usage to establish the scope of the quality issue.',
+                'The recorded quality disruption requires a traceability investigation.',
+                `${countText(dependency.linked_materials, 'Linked materials')} · ${countText(dependency.link_records, 'Supplier-material links')}.`,
+                'Verify batch-level traceability and affected quantities using quality and operational records.',
                 'high',
             )
+
+            if (linkedMaterials.length > 0) {
+                add(
+                    'quality-alternative-sourcing',
+                    'Assess qualified replacement material sources',
+                    `Review qualified sources for the affected materials: ${materialNames(linkedMaterials) || 'Affected materials'}.`,
+                    'The simulation identifies materials associated with the affected supplier.',
+                    `${linkedMaterials.length} linked material details are available.`,
+                    'Quality Assurance and Procurement must approve any replacement source and material specification.',
+                    'high',
+                )
+            }
+
             break
         }
 
         default: {
             add(
-                'scope-confirmation',
-                'Clarify the disruption scope',
-                'Confirm the event, affected asset, operational impact, responsible contact, and immediate containment requirements.',
-                'The disruption is categorized as other or its type is unavailable.',
-                `${text(disruption.name, 'Disruption name unavailable')} · Affected asset: ${assetName}.`,
-                'Record verified facts before selecting a recovery approach.',
-                severityPriority,
+                'network-impact-assessment',
+                'Assess the affected supply network',
+                'Review connected suppliers, facilities, materials, routes and inventory to establish the operational scope of the disruption.',
+                'The disruption type is not covered by a specialized recovery assessment.',
+                `${countText(counts.suppliers, 'Suppliers')} · ${countText(counts.facilities, 'Facilities')} · ${countText(counts.materials, 'Materials')} · ${countText(counts.routes, 'Routes')}.`,
+                'Verify actual operational relationships and identify missing evidence before selecting recovery actions.',
+                'high',
             )
 
             add(
-                'network-impact-review',
-                'Review related supply network exposure',
-                'Check relevant suppliers, facilities, materials, routes, and inventory records to establish the operational scope.',
-                'The simulation provides a snapshot of recorded network relationships.',
-                `${countText(metrics.network_counts && object(metrics.network_counts).suppliers, 'Suppliers')} · ${countText(metrics.network_counts && object(metrics.network_counts).facilities, 'Facilities')} · ${countText(metrics.network_counts && object(metrics.network_counts).routes, 'Routes')}.`,
-                'Only treat recorded relationships as evidence; investigate missing or unverified connections.',
+                'continuity-assessment',
+                'Prepare a business continuity response',
+                'Identify immediate operational priorities, responsible teams, dependencies and feasible continuity measures.',
+                'The available evidence requires a broader operational review.',
+                `${text(disruption.name, 'Disruption name unavailable')} · Affected asset: ${assetName}.`,
+                'Obtain operational, procurement and logistics confirmation before implementing a recovery response.',
                 'medium',
             )
         }
     }
 
-    if (recommendations.length === 0) {
+    // Add a general inventory review only when inventory evidence exists
+    // and a disruption-specific recommendation has not already covered it.
+    if (
+        number(inventory.related_records) !== null &&
+        number(inventory.related_records)! > 0 &&
+        !recommendations.some(item =>
+            item.id.includes('inventory') ||
+            item.id.includes('stock') ||
+            item.id.includes('shortage')
+        )
+    ) {
         add(
-            'manual-review',
-            'Perform a manual recovery assessment',
-            'Review the disruption details and contact the responsible operational teams to define suitable recovery actions.',
-            'The available simulation evidence is insufficient for more specific recommendations.',
-            'No relevant relationship evidence was available.',
-            'A responsible team member must validate the situation and define the next steps.',
+            'inventory-verification',
+            'Verify inventory exposure and usability',
+            'Review recorded on-hand, reserved and available quantities at the relevant locations.',
+            'The simulation contains related inventory records.',
+            inventoryEvidence,
+            'Verify physical stock, reservations, quality and actual operational requirements.',
+            'medium',
+        )
+    }
+
+    if (recommendations.length === 1) {
+        add(
+            'manual-recovery-review',
+            'Conduct a cross-functional recovery review',
+            'Bring together the responsible operational, procurement and logistics teams to identify additional recovery possibilities.',
+            'The available evidence supports only a limited number of specific recommendations.',
+            'Additional operational and commercial information is required.',
+            'Record verified decisions and outstanding information before approving recovery actions.',
             'medium',
         )
     }
