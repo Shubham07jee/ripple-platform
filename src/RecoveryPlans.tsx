@@ -44,6 +44,8 @@ type AssessmentSummary = {
     affected_asset?: AssessmentAsset | null
     network_counts?: NetworkCounts | null
     inventory_snapshot?: unknown
+    inventory_comparison?: unknown
+    network_impact?: unknown
     disruption?: unknown
     facility_exposure?: unknown
     supplier_material_dependency?: unknown
