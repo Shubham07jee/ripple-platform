@@ -1225,7 +1225,7 @@ export default function RecoveryPlans() {
                                         <strong>{affectedAsset.name ?? 'Asset unavailable'}</strong>
                                         <div style={{ marginTop: 5, color: '#8993a5', fontSize: 11 }}>
                                             {affectedAsset.type ?? 'Unknown type'}
-                                            {affectedAsset.id ? ` Â· ${affectedAsset.id}` : ''}
+                                            {affectedAsset.id ? ` · ${affectedAsset.id}` : ''}
                                         </div>
                                     </div>
                                 </div>
