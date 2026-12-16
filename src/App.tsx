@@ -31,14 +31,14 @@ import './App.css'
 import { supabase } from './lib/supabase'
 import AuthGate from './auth/AuthGate'
 import { useRippleAuth } from './auth/AuthContext'
-import SupplyNetwork from './SupplyNetwork'
-import Disruptions from './Disruptions'
+const SupplyNetwork = lazy(() => import('./SupplyNetwork'))
+const Disruptions = lazy(() => import('./Disruptions'))
 const Simulations = lazy(() => import('./Simulations'))
 const OverviewChart = lazy(() => import('./OverviewChart'))
-import RecoveryPlans from './RecoveryPlans'
-import DataImports from './DataImports'
-import Settings from './Settings'
-import CreateWorkspace from './CreateWorkspace'
+const RecoveryPlans = lazy(() => import('./RecoveryPlans'))
+const DataImports = lazy(() => import('./DataImports'))
+const Settings = lazy(() => import('./Settings'))
+const CreateWorkspace = lazy(() => import('./CreateWorkspace'))
 
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard },
@@ -944,14 +944,18 @@ function DashboardApp() {
           </div>
 
           {showCreateWorkspace ? (
-            <CreateWorkspace
-              onClose={() => {
-                setShowCreateWorkspace(false)
-                setActivePage('Overview')
-              }}
-            />
+            <Suspense fallback={<div className="chart-empty">Loading workspace...</div>}>
+              <CreateWorkspace
+                onClose={() => {
+                  setShowCreateWorkspace(false)
+                  setActivePage('Overview')
+                }}
+              />
+            </Suspense>
           ) : activePage === 'Settings' ? (
-            <Settings />
+            <Suspense fallback={<div className="chart-empty">Loading settings...</div>}>
+              <Settings />
+            </Suspense>
           ) : activePage === 'Supply Network' ? (
             <SupplyNetwork />
           ) : activePage === 'Disruptions' ? (
