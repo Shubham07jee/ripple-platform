@@ -74,6 +74,22 @@ type RecoveryPlan = {
     created_at: string
 }
 
+type AIRecoveryCandidate = {
+    title: string
+    action: string
+    rationale: string
+    priority: 'critical' | 'high' | 'medium' | 'low'
+    risk: string
+    required_validations: string[]
+    evidence_used: string[]
+    evidence_gaps: string[]
+}
+
+type AIRecoveryResponse = {
+    candidates?: AIRecoveryCandidate[]
+    error?: string
+}
+
 type ActionPriority = 'low' | 'medium' | 'high' | 'critical'
 type ActionStatus = 'pending' | 'in_progress' | 'blocked' | 'completed'
 
@@ -252,6 +268,11 @@ export default function RecoveryPlans() {
     const [actionsLoading, setActionsLoading] = useState(false)
     const [processing, setProcessing] = useState(false)
 
+    const [aiCandidates, setAiCandidates] = useState<AIRecoveryCandidate[]>([])
+    const [aiCandidatesRunId, setAiCandidatesRunId] = useState<string | null>(null)
+    const [aiLoading, setAiLoading] = useState(false)
+    const [aiError, setAiError] = useState('')
+
     const [error, setError] = useState('')
     const [notice, setNotice] = useState('')
     const [decisionNote, setDecisionNote] = useState('')
@@ -368,6 +389,58 @@ export default function RecoveryPlans() {
     const strategies = selectedPlan
         ? generateRecoveryStrategies(selectedPlan.estimated_metrics)
         : []
+
+    const generateAICandidates = async () => {
+        if (!workspace?.id || !user?.id || !selectedPlan?.simulation_run_id) {
+            setAiError('A valid workspace, user, and simulation run are required.')
+            return
+        }
+
+        setAiLoading(true)
+        setAiError('')
+        setAiCandidates([])
+        setAiCandidatesRunId(null)
+
+        try {
+            const { data, error: functionError } =
+                await supabase.functions.invoke<AIRecoveryResponse>(
+                    'generate-recovery-candidates',
+                    {
+                        body: {
+                            organizationId: workspace.id,
+                            simulationRunId: selectedPlan.simulation_run_id,
+                        },
+                    },
+                )
+
+            if (functionError) {
+                throw new Error(functionError.message)
+            }
+
+            if (data?.error) {
+                throw new Error(data.error)
+            }
+
+            if (!Array.isArray(data?.candidates)) {
+                throw new Error('The AI service returned an invalid response.')
+            }
+
+            setAiCandidates(data.candidates)
+            setAiCandidatesRunId(selectedPlan.simulation_run_id)
+
+            if (data.candidates.length === 0) {
+                setAiError('No AI candidates were generated for this simulation.')
+            }
+        } catch (e) {
+            setAiError(
+                e instanceof Error
+                    ? e.message
+                    : 'Could not generate AI recovery candidates.',
+            )
+        } finally {
+            setAiLoading(false)
+        }
+    }
 
     const getCurrentRecommendation = (action: RecoveryAction) =>
         recommendations.find(
@@ -1029,6 +1102,216 @@ export default function RecoveryPlans() {
                                 </div>
                             </div>
 
+
+                            <div style={cardStyle}>
+                                <div style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    flexWrap: 'wrap',
+                                    gap: 12,
+                                    marginBottom: 12,
+                                }}>
+                                    <div>
+                                        <h4 style={sectionTitle}>AI-Generated Recovery Candidates</h4>
+                                        <p style={{
+                                            margin: '6px 0 0',
+                                            color: '#8993a5',
+                                            fontSize: 12,
+                                            lineHeight: 1.7,
+                                        }}>
+                                            Gemini analyzes the saved simulation evidence to suggest
+                                            additional recovery approaches. These are suggestions,
+                                            not verified or approved recovery plans.
+                                        </p>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => void generateAICandidates()}
+                                        disabled={aiLoading || !selectedPlan?.simulation_run_id}
+                                        style={{
+                                            ...buttonStyle,
+                                            background: '#3978ed',
+                                            color: '#fff',
+                                            borderColor: '#3978ed',
+                                            opacity: aiLoading ? 0.6 : 1,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: 8,
+                                        }}
+                                    >
+                                        {aiLoading ? (
+                                            <>
+                                                <Loader2 size={15} />
+                                                Generating...
+                                            </>
+                                        ) : (
+                                            <>
+                                                <RefreshCw size={15} />
+                                                {aiCandidatesRunId === selectedPlan?.simulation_run_id
+                                                    ? 'Regenerate AI candidates'
+                                                    : 'Generate AI candidates'}
+                                            </>
+                                        )}
+                                    </button>
+                                </div>
+
+                                {aiError && (
+                                    <div style={{
+                                        padding: 12,
+                                        borderRadius: 8,
+                                        background: '#fef3f2',
+                                        color: '#b42318',
+                                        fontSize: 12,
+                                        lineHeight: 1.6,
+                                    }}>
+                                        {aiError}
+                                    </div>
+                                )}
+
+                                {aiCandidatesRunId === selectedPlan?.simulation_run_id &&
+                                    aiCandidates.length > 0 && (
+                                        <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+                                            {aiCandidates.map((candidate, index) => (
+                                                <div
+                                                    key={`${candidate.title}-${index}`}
+                                                    style={{
+                                                        padding: 15,
+                                                        border: '1px solid #dbe5f3',
+                                                        borderRadius: 10,
+                                                        background: '#fcfdff',
+                                                    }}
+                                                >
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        justifyContent: 'space-between',
+                                                        alignItems: 'center',
+                                                        flexWrap: 'wrap',
+                                                        gap: 8,
+                                                    }}>
+                                                        <strong style={{
+                                                            color: '#253047',
+                                                            fontSize: 14,
+                                                        }}>
+                                                            {candidate.title}
+                                                        </strong>
+
+                                                        <span style={{
+                                                            padding: '4px 9px',
+                                                            borderRadius: 20,
+                                                            background: '#eff6ff',
+                                                            color: '#1d4ed8',
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                            textTransform: 'uppercase',
+                                                        }}>
+                                                            {candidate.priority} priority
+                                                        </span>
+                                                    </div>
+
+                                                    <p style={{
+                                                        color: '#475467',
+                                                        fontSize: 12,
+                                                        lineHeight: 1.7,
+                                                        margin: '10px 0',
+                                                    }}>
+                                                        {candidate.action}
+                                                    </p>
+
+                                                    <p style={{
+                                                        color: '#344054',
+                                                        fontSize: 12,
+                                                        lineHeight: 1.7,
+                                                    }}>
+                                                        <strong>Rationale:</strong> {candidate.rationale}
+                                                    </p>
+
+                                                    <p style={{
+                                                        color: '#344054',
+                                                        fontSize: 12,
+                                                        lineHeight: 1.7,
+                                                    }}>
+                                                        <strong>Risk:</strong> {candidate.risk}
+                                                    </p>
+
+                                                    {candidate.evidence_used?.length > 0 && (
+                                                        <div style={{ marginTop: 12 }}>
+                                                            <strong style={{ fontSize: 11, color: '#16845b' }}>
+                                                                Evidence used
+                                                            </strong>
+                                                            <ul style={{
+                                                                margin: '6px 0',
+                                                                paddingLeft: 19,
+                                                                color: '#475467',
+                                                                fontSize: 11,
+                                                                lineHeight: 1.8,
+                                                            }}>
+                                                                {candidate.evidence_used.map((item, i) => (
+                                                                    <li key={i}>{item}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+
+                                                    {candidate.evidence_gaps?.length > 0 && (
+                                                        <div style={{
+                                                            marginTop: 10,
+                                                            padding: 10,
+                                                            borderRadius: 7,
+                                                            background: '#fff7ed',
+                                                        }}>
+                                                            <strong style={{ fontSize: 11, color: '#9a3412' }}>
+                                                                Evidence gaps
+                                                            </strong>
+                                                            <ul style={{
+                                                                margin: '6px 0 0',
+                                                                paddingLeft: 19,
+                                                                color: '#7c2d12',
+                                                                fontSize: 11,
+                                                                lineHeight: 1.8,
+                                                            }}>
+                                                                {candidate.evidence_gaps.map((item, i) => (
+                                                                    <li key={i}>{item}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+
+                                                    {candidate.required_validations?.length > 0 && (
+                                                        <div style={{ marginTop: 10 }}>
+                                                            <strong style={{ fontSize: 11, color: '#344054' }}>
+                                                                Required validations
+                                                            </strong>
+                                                            <ul style={{
+                                                                margin: '6px 0 0',
+                                                                paddingLeft: 19,
+                                                                color: '#667085',
+                                                                fontSize: 11,
+                                                                lineHeight: 1.8,
+                                                            }}>
+                                                                {candidate.required_validations.map((item, i) => (
+                                                                    <li key={i}>{item}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                {aiCandidatesRunId !== selectedPlan?.simulation_run_id &&
+                                    !aiLoading && !aiError && (
+                                        <p style={{
+                                            margin: '12px 0 0',
+                                            color: '#8993a5',
+                                            fontSize: 12,
+                                        }}>
+                                            Generate candidates to request AI analysis of this simulation.
+                                        </p>
+                                    )}
+                            </div>
                             <div style={cardStyle}>
                                 <div style={{ marginBottom: 17 }}>
                                     <h4 style={sectionTitle}>Recovery Strategy Options</h4>
