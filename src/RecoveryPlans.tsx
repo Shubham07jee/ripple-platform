@@ -596,6 +596,86 @@ export default function RecoveryPlans() {
         }
     }
 
+    const useAICandidateAsDraft = async (candidate: AIRecoveryCandidate) => {
+        if (!selectedPlan || !workspace?.id || !user?.id) {
+            setError('Your workspace, user or recovery plan information is unavailable.')
+            return
+        }
+        if (
+            selectedPlan.approval_status !== 'draft' ||
+            selectedPlan.created_by !== user.id
+        ) {
+            setError('Only the creator can use an AI candidate on a draft plan.')
+            return
+        }
+        if (!canCreateOrSubmit) {
+            setError('Your workspace role cannot modify this recovery plan.')
+            return
+        }
+        if (
+            !aiCandidatesRunId ||
+            aiCandidatesRunId !== selectedPlan.simulation_run_id
+        ) {
+            setError('These AI candidates belong to a different simulation. Generate candidates again.')
+            return
+        }
+        setProcessing(true)
+        setError('')
+        setNotice('')
+        try {
+            const candidateAssumptions = [
+                `AI-generated candidate: ${candidate.title}`,
+                `Proposed action: ${candidate.action}`,
+                `Rationale: ${candidate.rationale}`,
+                `Risk: ${candidate.risk}`,
+                ...(candidate.evidence_used ?? []).map(item => `Evidence used: ${item}`),
+                ...(candidate.evidence_gaps ?? []).map(item => `Evidence gap: ${item}`),
+                ...(candidate.required_validations ?? []).map(item => `Required validation: ${item}`),
+            ]
+            const strategyText = [
+                candidate.title,
+                candidate.action,
+                `Rationale: ${candidate.rationale}`,
+                `Risk: ${candidate.risk}`,
+            ].join('\n\n')
+            const result = await supabase
+                .from('recovery_plans')
+                .update({
+                    strategy: strategyText,
+                    feasibility_status: 'needs_validation',
+                    approval_status: 'draft',
+                    assumptions: [
+                        ...(selectedPlan.assumptions ?? []),
+                        ...candidateAssumptions,
+                    ],
+                })
+                .eq('id', selectedPlan.id)
+                .eq('organization_id', workspace.id)
+                .eq('created_by', user.id)
+                .eq('simulation_run_id', aiCandidatesRunId)
+                .eq('approval_status', 'draft')
+                .select('*')
+                .single()
+            if (result.error) throw new Error(result.error.message)
+            setPlans(current =>
+                current.map(plan =>
+                    plan.id === selectedPlan.id
+                        ? result.data as RecoveryPlan
+                        : plan
+                )
+            )
+            setNotice(`"${candidate.title}" saved as a draft strategy. Validation and approval are still required.`)
+        } catch (e) {
+            setError(
+                e instanceof Error
+                    ? e.message
+                    : 'Could not save the AI candidate as a draft strategy.'
+            )
+        } finally {
+            setProcessing(false)
+        }
+    }
+
     const resetActionForm = () => {
         setActionForm(initialActionForm)
         setEditingActionId(null)
@@ -1296,6 +1376,24 @@ export default function RecoveryPlans() {
                                                             </ul>
                                                         </div>
                                                     )}
+                                                    <button
+                                                        type="button"
+                                                        disabled={processing || !canCreateOrSubmit || selectedPlan?.approval_status !== 'draft'}
+                                                        onClick={() => useAICandidateAsDraft(candidate)}
+                                                        style={{
+                                                            marginTop: 14,
+                                                            padding: '9px 14px',
+                                                            border: 'none',
+                                                            borderRadius: 7,
+                                                            background: processing ? '#98a2b3' : '#2563eb',
+                                                            color: '#ffffff',
+                                                            fontSize: 12,
+                                                            fontWeight: 600,
+                                                            cursor: processing ? 'not-allowed' : 'pointer',
+                                                        }}
+                                                    >
+                                                        Use as draft strategy
+                                                    </button>
                                                 </div>
                                             ))}
                                         </div>
