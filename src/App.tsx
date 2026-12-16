@@ -39,6 +39,7 @@ const RecoveryPlans = lazy(() => import('./RecoveryPlans'))
 const DataImports = lazy(() => import('./DataImports'))
 const Settings = lazy(() => import('./Settings'))
 const CreateWorkspace = lazy(() => import('./CreateWorkspace'))
+const HelpSupport = lazy(() => import('./HelpSupport'))
 
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard },
@@ -931,6 +932,7 @@ function DashboardApp() {
             {activePage !== 'Supply Network' &&
               activePage !== 'Recovery Plans' &&
               activePage !== 'Settings' &&
+              activePage !== 'Help & Support' &&
               activePage !== 'Create Workspace' && (
                 <div className="heading-actions">
                   <button
@@ -951,6 +953,10 @@ function DashboardApp() {
                   setActivePage('Overview')
                 }}
               />
+            </Suspense>
+          ) : activePage === 'Help & Support' ? (
+            <Suspense fallback={<div className="chart-empty">Loading Help Centre...</div>}>
+              <HelpSupport />
             </Suspense>
           ) : activePage === 'Settings' ? (
             <Suspense fallback={<div className="chart-empty">Loading settings...</div>}>
