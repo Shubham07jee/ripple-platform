@@ -33,7 +33,11 @@ type RecoveryCandidate = {
   risk: string;
   required_validations: string[];
   evidence_used: string[];
+  evidence_refs: string[];
   evidence_gaps: string[];
+  verified_evidence_refs: string[];
+  unverified_evidence_refs: string[];
+  validation_status: "needs_validation";
 };
 
 function response(data: unknown, status = 200) {
@@ -164,8 +168,81 @@ function compactRecords(value: unknown, limit = 12) {
   });
 }
 
+
+type EvidenceItem = {
+  id: string;
+  path: string;
+  value: string | number | boolean;
+};
+
+// Build a server-controlled catalog of actual simulation evidence.
+function buildEvidenceCatalog(value: unknown): EvidenceItem[] {
+  const catalog: EvidenceItem[] = [];
+
+  function visit(current: unknown, path: string) {
+    if (catalog.length >= 300) return;
+
+    if (
+      current === null ||
+      current === undefined
+    ) {
+      return;
+    }
+
+    if (
+      typeof current === "string" ||
+      typeof current === "number" ||
+      typeof current === "boolean"
+    ) {
+      if (
+        typeof current === "string" &&
+        (
+          !current.trim() ||
+          current === "[Nested evidence omitted]"
+        )
+      ) {
+        return;
+      }
+
+      catalog.push({
+        id: `E${String(catalog.length + 1).padStart(3, "0")}`,
+        path,
+        value: current,
+      });
+
+      return;
+    }
+
+    if (Array.isArray(current)) {
+      current.forEach((item, index) => {
+        visit(item, `${path}[${index}]`);
+      });
+
+      return;
+    }
+
+    if (isObject(current)) {
+      for (const [key, item] of Object.entries(current)) {
+        visit(item, path ? `${path}.${key}` : key);
+
+        if (catalog.length >= 300) break;
+      }
+    }
+  }
+
+  visit(value, "");
+
+  return catalog;
+}
+
+
+
 // Validate the AI response before returning it to the application.
-function validateCandidates(value: unknown): RecoveryCandidate[] {
+
+function validateCandidates(
+  value: unknown,
+  evidenceCatalog: EvidenceItem[],
+): RecoveryCandidate[] {
   if (
     !isObject(value) ||
     !Array.isArray(value.candidates)
@@ -183,6 +260,10 @@ function validateCandidates(value: unknown): RecoveryCandidate[] {
     "medium",
     "low",
   ];
+
+  const validEvidenceIds = new Set(
+    evidenceCatalog.map((item) => item.id),
+  );
 
   return value.candidates.map((item: unknown) => {
     if (!isObject(item)) {
@@ -216,6 +297,7 @@ function validateCandidates(value: unknown): RecoveryCandidate[] {
     for (const field of [
       "required_validations",
       "evidence_used",
+      "evidence_refs",
       "evidence_gaps",
     ]) {
       if (
@@ -229,6 +311,23 @@ function validateCandidates(value: unknown): RecoveryCandidate[] {
         );
       }
     }
+
+    const requestedRefs = [
+      ...new Set(
+        (item.evidence_refs as string[])
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+          .slice(0, 12),
+      ),
+    ];
+
+    const verifiedRefs = requestedRefs.filter(
+      (id) => validEvidenceIds.has(id),
+    );
+
+    const unverifiedRefs = requestedRefs.filter(
+      (id) => !validEvidenceIds.has(id),
+    );
 
     return {
       title: String(item.title).trim().slice(0, 160),
@@ -247,13 +346,20 @@ function validateCandidates(value: unknown): RecoveryCandidate[] {
           .slice(0, 8)
           .map((entry) => entry.trim().slice(0, 300)),
 
+      evidence_refs: requestedRefs,
+      verified_evidence_refs: verifiedRefs,
+      unverified_evidence_refs: unverifiedRefs,
+
       evidence_gaps:
         (item.evidence_gaps as string[])
           .slice(0, 8)
           .map((entry) => entry.trim().slice(0, 300)),
+
+      validation_status: "needs_validation",
     };
   });
 }
+
 
 // Gemini structured output schema.
 const candidateSchema = {
@@ -297,6 +403,13 @@ const candidateSchema = {
               type: "STRING",
             },
           },
+          evidence_refs: {
+            type: "ARRAY",
+            items: {
+              type: "STRING",
+            },
+          },
+
           evidence_gaps: {
             type: "ARRAY",
             items: {
@@ -312,6 +425,7 @@ const candidateSchema = {
           "risk",
           "required_validations",
           "evidence_used",
+          "evidence_refs",
           "evidence_gaps",
         ],
       },
@@ -348,14 +462,17 @@ function buildGeminiRequest(prompt: string) {
 
 // Try the primary model, then use the fallback when the
 // primary is temporarily unavailable or times out.
+
+// Try the primary model and fallback, with one controlled retry
+// for temporary provider overload and network failures.
 async function generateWithGemini(
   prompt: string,
   geminiKey: string,
 ): Promise<{ result: Response; model: string }> {
-  const models = [
-    MODEL,
-    FALLBACK_MODEL,
-  ];
+  const models = [MODEL, FALLBACK_MODEL];
+
+  const MAX_ATTEMPTS_PER_MODEL = 2;
+  const RETRY_DELAY_MS = 1500;
 
   let lastStatus = 503;
   let lastError = "Gemini models are currently unavailable.";
@@ -364,102 +481,104 @@ async function generateWithGemini(
     buildGeminiRequest(prompt),
   );
 
-  for (let index = 0; index < models.length; index++) {
-    const model = models[index];
-
-    console.log(`Trying Gemini model: ${model}`);
-
-    const controller = new AbortController();
-
-    const timeoutId = setTimeout(() => {
-      controller.abort();
-    }, GEMINI_TIMEOUT_MS);
-
-    try {
-      const result = await fetch(getGeminiUrl(model), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": geminiKey,
-        },
-        body: requestBody,
-        signal: controller.signal,
-      });
-
+  for (const model of models) {
+    for (
+      let attempt = 1;
+      attempt <= MAX_ATTEMPTS_PER_MODEL;
+      attempt++
+    ) {
       console.log(
-        `Gemini ${model} returned:`,
-        result.status,
+        `Trying Gemini model: ${model} (attempt ${attempt}/${MAX_ATTEMPTS_PER_MODEL})`,
       );
 
-      if (result.ok) {
-        return {
-          result,
-          model,
-        };
-      }
+      const controller = new AbortController();
 
-      const errorText = await result.text();
+      const timeoutId = setTimeout(() => {
+        controller.abort();
+      }, GEMINI_TIMEOUT_MS);
 
-      console.error(
-        `Gemini ${model} error:`,
-        errorText.slice(0, 1200),
-      );
+      try {
+        const result = await fetch(getGeminiUrl(model), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": geminiKey,
+          },
+          body: requestBody,
+          signal: controller.signal,
+        });
 
-      lastStatus = result.status;
-      lastError = errorText.slice(0, 1200);
-
-      // Try the fallback only for errors that may be temporary
-      // or specific to the selected model.
-      const retryableStatuses = [
-        404,
-        429,
-        500,
-        502,
-        503,
-        504,
-      ];
-
-      if (
-        !retryableStatuses.includes(result.status) ||
-        index === models.length - 1
-      ) {
-        break;
-      }
-
-      console.warn(
-        `Switching from ${model} to the fallback model.`,
-      );
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        error.name === "AbortError"
-      ) {
-        console.error(
-          `Gemini ${model} timed out after ${GEMINI_TIMEOUT_MS} ms.`,
+        console.log(
+          `Gemini ${model} returned:`,
+          result.status,
         );
 
-        lastStatus = 504;
-        lastError = "Gemini request timed out.";
-      } else {
+        if (result.ok) {
+          return { result, model };
+        }
+
+        const errorText = await result.text();
+
         console.error(
-          `Gemini ${model} network error:`,
-          error,
+          `Gemini ${model} error:`,
+          errorText.slice(0, 1200),
         );
 
-        lastStatus = 502;
-        lastError = "Could not connect to Gemini.";
-      }
+        lastStatus = result.status;
+        lastError = errorText.slice(0, 1200);
 
-      if (index === models.length - 1) {
+        const retryableStatuses = [
+          429,
+          500,
+          502,
+          503,
+          504,
+        ];
+
+        if (!retryableStatuses.includes(result.status)) {
+          break;
+        }
+
+        if (attempt < MAX_ATTEMPTS_PER_MODEL) {
+          console.warn(
+            `Temporary Gemini error. Retrying ${model} after ${RETRY_DELAY_MS} ms.`,
+          );
+
+          await new Promise((resolve) =>
+            setTimeout(resolve, RETRY_DELAY_MS)
+          );
+        }
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.name === "AbortError"
+        ) {
+          console.error(
+            `Gemini ${model} timed out after ${GEMINI_TIMEOUT_MS} ms.`,
+          );
+
+          lastStatus = 504;
+          lastError = "Gemini request timed out.";
+        } else {
+          console.error(
+            `Gemini ${model} network error:`,
+            error,
+          );
+
+          lastStatus = 502;
+          lastError = "Could not connect to Gemini.";
+        }
+
+        // Do not retry timeouts; move to the next model.
         break;
+      } finally {
+        clearTimeout(timeoutId);
       }
-
-      console.warn(
-        `Trying fallback model after failure of ${model}.`,
-      );
-    } finally {
-      clearTimeout(timeoutId);
     }
+
+    console.warn(
+      `Moving to the next Gemini model after ${model} failed.`,
+    );
   }
 
   console.error(
@@ -540,13 +659,15 @@ Deno.serve(async (req) => {
       !isObject(body) ||
       typeof body.organizationId !== "string" ||
       typeof body.simulationRunId !== "string" ||
+      typeof body.recoveryPlanId !== "string" ||
       !body.organizationId.trim() ||
-      !body.simulationRunId.trim()
+      !body.simulationRunId.trim() ||
+      !body.recoveryPlanId.trim()
     ) {
       return response(
         {
           error:
-            "organizationId and simulationRunId are required.",
+            "organizationId, simulationRunId and recoveryPlanId are required.",
         },
         400,
       );
@@ -554,14 +675,16 @@ Deno.serve(async (req) => {
 
     const organizationId = body.organizationId.trim();
     const simulationRunId = body.simulationRunId.trim();
+    const recoveryPlanId = body.recoveryPlanId.trim();
 
     if (
       !isUuid(organizationId) ||
-      !isUuid(simulationRunId)
+      !isUuid(simulationRunId) ||
+      !isUuid(recoveryPlanId)
     ) {
       return response(
         {
-          error: "Invalid workspace or simulation ID.",
+          error: "Invalid workspace, simulation or recovery plan ID.",
         },
         400,
       );
@@ -795,6 +918,10 @@ Deno.serve(async (req) => {
     };
 
     const evidenceJson = JSON.stringify(evidence);
+    const evidenceCatalog = buildEvidenceCatalog(evidence);
+    const evidenceCatalogJson = JSON.stringify(
+      evidenceCatalog.map(({ id, path }) => ({ id, path })),
+    );
 
     // Prevent unexpectedly large prompts from exhausting resources.
     if (
@@ -850,7 +977,8 @@ For each candidate provide:
 - priority: critical, high, medium, or low
 - risk: principal operational risk
 - required_validations: checks required before implementation
-- evidence_used: exact evidence fields or recorded facts used
+- evidence_used: short descriptions of relevant recorded facts
+- evidence_refs: evidence IDs copied exactly from the supplied evidence catalog
 - evidence_gaps: missing information that prevents confirmation
 
 If no substantive recovery option is supported, return
@@ -862,6 +990,18 @@ strategy using different wording.
 SAVED SIMULATION EVIDENCE:
 
 ${evidenceJson}
+
+VERIFIABLE EVIDENCE CATALOG:
+
+${evidenceCatalogJson}
+
+EVIDENCE REFERENCE RULES:
+
+- Use only IDs present in this catalog.
+- Never invent evidence IDs.
+- Include only IDs directly relevant to the candidate.
+- An evidence ID confirms that a value exists in the saved simulation.
+- It does not prove that a proposed recovery action is feasible.
 `;
 
     console.log(
@@ -1021,7 +1161,7 @@ ${evidenceJson}
     let candidates: RecoveryCandidate[];
 
     try {
-      candidates = validateCandidates(parsed);
+      candidates = validateCandidates(parsed, evidenceCatalog);
     } catch (error) {
       console.error(
         "Candidate validation failed:",
@@ -1038,20 +1178,53 @@ ${evidenceJson}
       );
     }
 
+    // Persist the validated generation through a SECURITY DEFINER RPC.
+    // The RPC independently checks the caller's workspace role and verifies
+    // that the recovery plan belongs to this organization and simulation.
+    const {
+      data: generationId,
+      error: saveError,
+    } = await supabase.rpc("save_recovery_ai_candidates", {
+      target_organization_id: organizationId,
+      target_recovery_plan_id: recoveryPlanId,
+      target_simulation_run_id: run.id,
+      target_model: usedModel,
+      target_candidates: candidates,
+    });
+
+    if (saveError || !generationId) {
+      console.error(
+        "Could not persist AI recovery candidates:",
+        saveError?.message ?? "The database returned no generation ID.",
+      );
+
+      return response(
+        {
+          error:
+            "Candidates were generated but could not be saved. Please try again.",
+          reason: "CANDIDATE_PERSISTENCE_FAILED",
+        },
+        500,
+      );
+    }
+
     console.log(
-      "Successfully generated candidates:",
+      "Successfully generated and saved candidates:",
       candidates.length,
+      "Generation:",
+      generationId,
     );
 
-    // This function deliberately does not write to the database.
     return response({
       success: true,
       source: "gemini_candidate_generation",
       model: usedModel,
+      generation_id: generationId,
+      recovery_plan_id: recoveryPlanId,
       simulation_run_id: run.id,
       candidates,
       approval_required: true,
-      database_modified: false,
+      database_modified: true,
       notice:
         "AI-generated candidates are suggestions only. Validate all evidence and obtain human approval before implementation.",
     });
