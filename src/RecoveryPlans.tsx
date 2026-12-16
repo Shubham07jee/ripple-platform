@@ -382,6 +382,54 @@ export default function RecoveryPlans() {
 
     const selectedPlan = plans.find((plan) => plan.id === selectedPlanId) ?? null
 
+    useEffect(() => {
+        if (!workspace?.id || !selectedPlan?.id || !selectedPlan.simulation_run_id) {
+            setAiCandidates([])
+            setAiCandidatesRunId(null)
+            setAiError('')
+            return
+        }
+        let cancelled = false
+        setAiCandidates([])
+        setAiCandidatesRunId(null)
+        setAiError('')
+        const loadSavedAICandidates = async () => {
+            const result = await supabase
+                .from('recovery_ai_candidates')
+                .select('simulation_run_id, candidates')
+                .eq('organization_id', workspace.id)
+                .eq('recovery_plan_id', selectedPlan.id)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle()
+            if (result.error) {
+                throw new Error(result.error.message)
+            }
+            if (cancelled) return
+            const savedCandidates = result.data?.candidates
+            if (
+                result.data &&
+                result.data.simulation_run_id === selectedPlan.simulation_run_id &&
+                Array.isArray(savedCandidates)
+            ) {
+                setAiCandidates(savedCandidates as AIRecoveryCandidate[])
+                setAiCandidatesRunId(result.data.simulation_run_id)
+            }
+        }
+        void loadSavedAICandidates().catch((e) => {
+            if (!cancelled) {
+                setAiError(
+                    e instanceof Error
+                        ? `Could not load saved AI candidates: ${e.message}`
+                        : 'Could not load saved AI candidates.',
+                )
+            }
+        })
+        return () => {
+            cancelled = true
+        }
+    }, [workspace?.id, selectedPlan?.id, selectedPlan?.simulation_run_id])
+
     const recommendations = selectedPlan
         ? generateRecoveryRecommendations(selectedPlan.estimated_metrics)
         : []
@@ -408,6 +456,7 @@ export default function RecoveryPlans() {
                     {
                         body: {
                             organizationId: workspace.id,
+                            recoveryPlanId: selectedPlan.id,
                             simulationRunId: selectedPlan.simulation_run_id,
                         },
                     },
@@ -1176,7 +1225,7 @@ export default function RecoveryPlans() {
                                         <strong>{affectedAsset.name ?? 'Asset unavailable'}</strong>
                                         <div style={{ marginTop: 5, color: '#8993a5', fontSize: 11 }}>
                                             {affectedAsset.type ?? 'Unknown type'}
-                                            {affectedAsset.id ? ` · ${affectedAsset.id}` : ''}
+                                            {affectedAsset.id ? ` Â· ${affectedAsset.id}` : ''}
                                         </div>
                                     </div>
                                 </div>
@@ -1633,7 +1682,7 @@ export default function RecoveryPlans() {
                                                                 {processing
                                                                     ? 'Saving...'
                                                                     : isSelected
-                                                                        ? '✓ Selected strategy'
+                                                                        ? 'âœ“ Selected strategy'
                                                                         : 'Select this strategy'}
                                                             </button>
                                                         )}
@@ -2018,7 +2067,7 @@ export default function RecoveryPlans() {
                                                             <option key={member.membership_id} value={member.user_id}>
                                                                 {member.display_name || member.email || 'Unnamed member'}
                                                                 {member.email ? ` (${member.email})` : ''}
-                                                                {' · '}
+                                                                {' Â· '}
                                                                 {formatLabel(member.role)}
                                                             </option>
                                                         ))}
@@ -2336,11 +2385,11 @@ export default function RecoveryPlans() {
                                     gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
                                     gap: 12,
                                 }}>
-                                    <Info label="Suppliers" value={networkCounts.suppliers ?? '—'} />
-                                    <Info label="Facilities" value={networkCounts.facilities ?? '—'} />
-                                    <Info label="Materials" value={networkCounts.materials ?? '—'} />
-                                    <Info label="Routes" value={networkCounts.routes ?? '—'} />
-                                    <Info label="Inventory records" value={networkCounts.inventory ?? '—'} />
+                                    <Info label="Suppliers" value={networkCounts.suppliers ?? 'â€”'} />
+                                    <Info label="Facilities" value={networkCounts.facilities ?? 'â€”'} />
+                                    <Info label="Materials" value={networkCounts.materials ?? 'â€”'} />
+                                    <Info label="Routes" value={networkCounts.routes ?? 'â€”'} />
+                                    <Info label="Inventory records" value={networkCounts.inventory ?? 'â€”'} />
                                 </div>
 
                                 <div style={{ marginTop: 20 }}>
